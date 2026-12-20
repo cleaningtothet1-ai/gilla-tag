@@ -1,0 +1,1519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>window.coi={coepCredentialless:()=>true,quiet:true};</script><script src="coi-serviceworker.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gilla Tag</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bungee&family=Rubik:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#111315;--ink:#f2f2ee;--hz:#f5c400;--mut:#a9aca6}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:16px/1.5 Rubik,system-ui,sans-serif}
+canvas{display:block}
+#vr{font:400 22px Bungee,Impact,sans-serif;color:var(--hz);text-shadow:0 2px 6px #000}
+#ui{position:fixed;inset:0;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;text-align:center}
+#ui .credit{position:fixed;bottom:8px;right:12px;margin:0;font-size:13px}
+#vrmsg{max-width:460px;background:rgba(0,0,0,.6);border-radius:6px}#vrmsg:not(:empty){padding:8px 12px}
+#ui.hide{display:none}
+.card{max-width:620px;width:100%}
+.stripe{height:14px;background:repeating-linear-gradient(-45deg,var(--hz) 0 16px,#111 16px 32px);margin-bottom:22px}
+h1{font:400 clamp(36px,7vw,58px)/1.05 Bungee,Impact,sans-serif;margin:0 0 8px;color:var(--hz)}
+p{margin:0 0 14px;color:var(--mut);max-width:62ch}
+ul{margin:0 0 18px;padding-left:20px}li{margin:4px 0}
+.bar{height:8px;background:#24272a;border-radius:4px;overflow:hidden;margin:12px 0 4px}
+.bar i{display:block;height:100%;width:0;background:var(--hz);transition:width .2s}
+#status{font-size:14px;color:var(--mut)}
+#vrmsg{font-size:15px;color:var(--ink);margin-top:12px}
+.credit{font-size:13px;margin-top:22px}
+.credit a{color:var(--mut)}
+@media (prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="vr">Loading 0%</div>
+  <div id="vrmsg"></div>
+  <div id="status" hidden></div><i id="prog" hidden></i>
+  <p class="credit">Maps by <a href="https://sketchfab.com/stripesvr">stripes</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · Player model by <a href="https://sketchfab.com/jlozano0137">jlozano0137</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · Grinner by <a href="https://sketchfab.com/gaber123s">gaber123s</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
+</div>
+
+<script>addEventListener('error',e=>{const m=document.getElementById('vrmsg');if(m)m.textContent='Error: '+(e.message||e);});addEventListener('unhandledrejection',e=>{const m=document.getElementById('vrmsg');if(m)m.textContent='Error: '+(e.reason&&e.reason.message||e.reason);});</script>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/jsm/","three-mesh-bvh":"./vendor/three-mesh-bvh.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
+import {MeshBVH} from 'three-mesh-bvh';
+import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
+import {StyleStats,styleFeatures,STYLE_N,STYLE_DEFAULT,makeQueries,Ape,Learner,practice,senses,act,freq,NIN,inStartRoom,START_ROOM,START_EXITS,nearestWallYaw} from './ai.js';
+import {roomBoxes,roomTriangles,roomNav,ROOM_SPAWN,ROOM_X,ROOM_Z,ROOM_CX,ROOM_CZ,ROOM_W,ROOM_D,LESSONS,hasMonster,hasObstacles,ROUND_SECS,NEED_SPEED,randomSpot,clearSpot,inTestRoom} from './testroom.js';
+{
+const $=id=>document.getElementById(id);
+const V=()=>new THREE.Vector3();
+
+// ---------- renderer / scene ----------
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;
+renderer.xr.setReferenceSpaceType('local-floor');
+renderer.xr.setFramebufferScaleFactor(0.9);
+renderer.xr.setFoveation(1);
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();
+const FOG=0x15181b;
+scene.background=new THREE.Color(FOG);
+scene.fog=new THREE.Fog(FOG,18,55);
+scene.add(new THREE.HemisphereLight(0xffffff,0x5a5e66,2.3));
+const sun=new THREE.DirectionalLight(0xffffff,0.8);sun.position.set(0.4,1,0.3);scene.add(sun);
+// "Gorilla Rig": the dolly is the rig transform; camera and controllers are tracked inside it
+const dolly=new THREE.Group();scene.add(dolly);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.03,60);
+camera.rotation.order='YXZ';
+dolly.add(camera);
+addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();});
+
+// ---------- loading with progress ----------
+const SIZES={'assets/map.json':13423429,'assets/collision.json':1286680,'assets/player.json':1041286,'assets/grinner.json':1588930,'assets/nav.json':15680};
+const got={};
+function showProg(){const t=Object.values(SIZES).reduce((a,b)=>a+b,0);const g=Object.values(got).reduce((a,b)=>a+b,0);
+  $('vr').textContent='Loading '+Math.min(100,g/t*100).toFixed(0)+'%';}
+async function fetchP(url){
+  const r=await fetch(url);if(!r.ok)throw new Error(url+' '+r.status);
+  if(!r.body){const b=await r.arrayBuffer();got[url]=b.byteLength;showProg();return b;}
+  const rd=r.body.getReader();const parts=[];let n=0;
+  for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);n+=value.length;got[url]=n;showProg();}
+  const out=new Uint8Array(n);let o=0;for(const p of parts){out.set(p,o);o+=p.length;}return out.buffer;
+}
+const loader=new GLTFLoader();loader.setMeshoptDecoder(MeshoptDecoder);
+// The viewer's security rules block data: URLs, so unpack the embedded buffer and images into a GLB in memory.
+function b64(uri){const s=atob(uri.slice(uri.indexOf(',')+1));const u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u;}
+function toGLB(buf){
+  const j=JSON.parse(new TextDecoder().decode(buf));
+  const parts=[];let len=0;const add=u=>{const off=len;parts.push(u);len+=u.length;const pad=(4-len%4)%4;if(pad){parts.push(new Uint8Array(pad));len+=pad;}return off;};
+  const b0=j.buffers[0];if(b0&&b0.uri){add(b64(b0.uri));delete b0.uri;}
+  j.bufferViews=j.bufferViews||[];
+  for(const im of j.images||[]){if(!im.uri||!im.uri.startsWith('data:'))continue;
+    const data=b64(im.uri);const off=add(data);
+    im.mimeType=im.uri.slice(5,im.uri.indexOf(';'));delete im.uri;
+    im.bufferView=j.bufferViews.push({buffer:0,byteOffset:off,byteLength:data.length})-1;}
+  if(b0)b0.byteLength=len;
+  let js=new TextEncoder().encode(JSON.stringify(j));const jp=(4-js.length%4)%4;
+  if(jp){const t=new Uint8Array(js.length+jp).fill(0x20);t.set(js);js=t;}
+  const total=12+8+js.length+(len?8+len:0);const out=new Uint8Array(total);const dv=new DataView(out.buffer);
+  dv.setUint32(0,0x46546C67,true);dv.setUint32(4,2,true);dv.setUint32(8,total,true);
+  dv.setUint32(12,js.length,true);dv.setUint32(16,0x4E4F534A,true);out.set(js,20);
+  if(len){let o=20+js.length;dv.setUint32(o,len,true);dv.setUint32(o+4,0x004E4942,true);o+=8;for(const p of parts){out.set(p,o);o+=p.length;}}
+  return out.buffer;
+}
+const parse=buf=>new Promise((res,rej)=>loader.parse(toGLB(buf),'',res,rej));
+
+// split big InstancedMeshes into spatial cells so frustum culling works
+function splitInstances(root){
+  root.updateMatrixWorld(true);
+  const list=[];root.traverse(o=>{if(o.isInstancedMesh&&o.count>12)list.push(o);});
+  const m=new THREE.Matrix4(),w=new THREE.Matrix4(),p=V();
+  for(const o of list){
+    const cells=new Map();
+    for(let i=0;i<o.count;i++){o.getMatrixAt(i,m);w.multiplyMatrices(o.matrixWorld,m);p.setFromMatrixPosition(w);
+      const k=Math.floor(p.x/14)+','+Math.floor(p.y/6)+','+Math.floor(p.z/14);if(!cells.has(k))cells.set(k,[]);cells.get(k).push(m.clone());}
+    for(const arr of cells.values()){
+      const im=new THREE.InstancedMesh(o.geometry,o.material,arr.length);
+      arr.forEach((mm,i)=>im.setMatrixAt(i,mm));
+      im.position.copy(o.position);im.quaternion.copy(o.quaternion);im.scale.copy(o.scale);
+      im.computeBoundingSphere();o.parent.add(im);
+    }
+    o.parent.remove(o);
+  }
+}
+
+// ---------- collision world ----------
+let bvh=null,ROOMC=null;
+function buildCollider(gltf){
+  gltf.scene.updateMatrixWorld(true);
+  let mesh=null;gltf.scene.traverse(o=>{if(o.isMesh)mesh=o;});
+  const a=mesh.geometry.attributes.position,n=a.count,P=new Float32Array(n*3),v=V();
+  for(let i=0;i<n;i++){v.fromBufferAttribute(a,i).applyMatrix4(mesh.matrixWorld);P[i*3]=v.x;P[i*3+1]=v.y;P[i*3+2]=v.z;}
+  // add the AI Test Room (far away from the map) to the same collision world
+  const room=roomTriangles(),I0=mesh.geometry.index.array,PA=new Float32Array(P.length+room.pos.length),IA=new Uint32Array(I0.length+room.idx.length);
+  PA.set(P);PA.set(room.pos,P.length);IA.set(I0);for(let i=0;i<room.idx.length;i++)IA[I0.length+i]=room.idx[i]+n;
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(PA,3));
+  g.setIndex(new THREE.BufferAttribute(IA,1));
+  // remember the room's obstacles so lessons can raise or sink them; the room starts empty
+  ROOMC={first:n+room.obstFirst,count:room.obstVerts,origY:new Float32Array(room.obstVerts)};
+  for(let v=0;v<room.obstVerts;v++){const k=(n+room.obstFirst+v)*3+1;ROOMC.origY[v]=PA[k];PA[k]-=30;}
+  bvh=new MeshBVH(g);
+}
+// Unity-like queries ------------------------------------------------------
+const _ray=new THREE.Ray(),_cp={},_p=V();
+function raycast(o,dir,maxDist){ // returns hit {point,normal,distance} or null
+  const len=dir.length();if(len<1e-8)return null;
+  _ray.origin.copy(o);_ray.direction.copy(dir).divideScalar(len);
+  const h=bvh.raycastFirst(_ray,THREE.DoubleSide,0,maxDist);
+  return h?{point:h.point.clone(),normal:h.face.normal.clone(),distance:h.distance}:null;
+}
+// Sphere sweep by sphere tracing. Like Unity, a sphere that already overlaps at the start reports no hit.
+function sphereCast(o,radius,dir,maxDist){
+  const len=dir.length();if(len<1e-8)return null;
+  const d=dir.clone().divideScalar(len);let t=0;
+  for(let i=0;i<64;i++){
+    _p.copy(o).addScaledVector(d,t);
+    const thr=radius+(maxDist-t)+0.02;
+    const c=bvh.closestPointToPoint(_p,_cp,0,thr);
+    if(!c||c.distance>thr)return null;
+    const dist=c.distance;
+    if(i===0&&dist<radius)return null;
+    if(dist<=radius+1e-4){
+      const nrm=_p.clone().sub(c.point);if(nrm.lengthSq()<1e-12)nrm.copy(d).negate();else nrm.normalize();
+      return {point:c.point.clone(),normal:nrm,distance:t};
+    }
+    t+=Math.max(dist-radius,1e-4);
+    if(t>maxDist)return null;
+  }
+  return null;
+}
+
+// ---------- Gorilla Locomotion port (Player.cs, values from the Gorilla Rig prefab) ----------
+const P={
+  velocityHistorySize:8,maxArmLength:1.5,unStickDistance:1,velocityLimit:0.4,maxJumpSpeed:6.5,jumpMultiplier:1.1,
+  minimumRaycastDistance:0.05,defaultSlideFactor:0.03,defaultPrecision:0.995,headRadius:0.15
+};
+const SPAWN=new THREE.Vector3(-4,0.3,61);
+const head=V(); // headCollider.transform.position
+function readHead(){camera.updateMatrixWorld(true);camera.getWorldPosition(head);}
+// controllers: grip space = hand transform
+const hand=[0,1].map(i=>({isLeft:i===0,grip:null,src:null,last:V(),was:false,follower:V()}));
+for(let i=0;i<2;i++){
+  const grip=renderer.xr.getControllerGrip(i);dolly.add(grip);
+  grip.addEventListener('connected',e=>{const h=e.data.handedness==='right'?hand[1]:hand[0];h.grip=grip;h.src=e.data;});
+  grip.addEventListener('disconnected',()=>{for(const h of hand)if(h.grip===grip){h.grip=null;h.src=null;}});
+}
+const _hp=V();
+function handTransform(h){ // world position of the controller (PositionWithOffset with zero offset)
+  if(h.grip){h.grip.updateMatrixWorld(true);return h.grip.getWorldPosition(_hp).clone();}
+  return head.clone().add(new THREE.Vector3(h.isLeft?-0.2:0.2,-0.4,-0.2));
+}
+function currentHand(h){
+  const p=handTransform(h);if(OP.longArms)p.sub(head).multiplyScalar(1.6).add(head);
+  const d=p.clone().sub(head);
+  return d.length()<P.maxArmLength?p:head.clone().add(d.normalize().multiplyScalar(P.maxArmLength));
+}
+let velocityHistory,velocityIndex,denormalizedVelocityAverage,lastPosition,lastHeadPosition;
+function initValues(){
+  dolly.updateMatrixWorld(true);readHead();
+  velocityHistory=Array.from({length:P.velocityHistorySize},V);velocityIndex=0;denormalizedVelocityAverage=V();
+  for(const h of hand){h.last.copy(currentHand(h));h.was=false;h.follower.copy(h.last);}
+  lastHeadPosition=head.clone();lastPosition=dolly.position.clone();
+}
+function collisionsSphereCast(start,r,move,prec){ // -> {hit,final,info}
+  const ml=move.length();
+  let info=sphereCast(start,r*prec,move,ml+r*(1-prec));
+  if(info){
+    let final=info.point.clone().addScaledVector(info.normal,r);
+    const fm=final.clone().sub(start);
+    const inner=sphereCast(start,r*prec*prec,fm,fm.length()+r*(1-prec*prec));
+    if(inner){
+      final=start.clone().add(fm.clone().normalize().multiplyScalar(Math.max(0,info.distance-r*(1-prec*prec))));
+      info=inner;
+    }else{
+      const ray=raycast(start,fm,fm.length()+r*prec*prec*0.999);
+      if(ray)return {hit:true,final:start.clone(),info:ray};
+    }
+    return {hit:true,final,info};
+  }
+  const ray=raycast(start,move,ml+r*prec*0.999);
+  if(ray)return {hit:true,final:start.clone(),info:ray};
+  return {hit:false,final:V(),info:null};
+}
+function iterative(start,r,move,prec,singleHand){ // IterativeCollisionSphereCast -> {hit,end}
+  let c=collisionsSphereCast(start,r*prec,move,prec);
+  if(c.hit){
+    const first=c.final.clone();
+    const slip=!singleHand?P.defaultSlideFactor:0.001;
+    const target=start.clone().add(move).sub(first);
+    const n=c.info.normal;
+    const proj=target.clone().sub(n.clone().multiplyScalar(target.dot(n))).multiplyScalar(slip);
+    let c2=collisionsSphereCast(c.final,r,proj,prec*prec);
+    if(c2.hit)return {hit:true,end:c2.final};
+    const from=proj.clone().add(first);
+    c2=collisionsSphereCast(from,r,start.clone().add(move).sub(from),prec*prec*prec);
+    if(c2.hit)return {hit:true,end:c2.final};
+    return {hit:true,end:first};
+  }
+  const ml=move.length();
+  if(ml>1e-8){
+    const c3=collisionsSphereCast(start,r*prec*0.66,move.clone().normalize().multiplyScalar(ml+r*prec*0.34),prec*0.66);
+    if(c3.hit)return {hit:true,end:start.clone()};
+  }
+  return {hit:false,end:V()};
+}
+function locomotionUpdate(dt){
+  const L=hand[0],R=hand[1];
+  let lCol=false,rCol=false,move=V(),firstL=V(),firstR=V();
+  const grav=new THREE.Vector3(0,-2*9.8*dt*dt,0);
+  for(const h of hand){
+    const travel=currentHand(h).sub(h.last).add(grav);
+    const it=iterative(h.last,P.minimumRaycastDistance,travel,P.defaultPrecision,true);
+    if(it.hit){
+      const f=h.was?h.last.clone().sub(currentHand(h)):it.end.clone().sub(currentHand(h));
+      (h.isLeft?firstL:firstR).copy(f);rig.vel.set(0,0,0);
+      if(h.isLeft)lCol=true;else rCol=true;
+    }
+  }
+  const both=(lCol||L.was)&&(rCol||R.was);
+  if(both)move.addVectors(firstL,firstR).multiplyScalar(0.5);else move.addVectors(firstL,firstR);
+  const hm=head.clone().add(move).sub(lastHeadPosition);
+  const hc=iterative(lastHeadPosition,P.headRadius,hm,P.defaultPrecision,false);
+  if(hc.hit){
+    move=hc.end.clone().sub(lastHeadPosition);
+    const d=head.clone().sub(lastHeadPosition).add(move);
+    if(raycast(lastHeadPosition,d,d.length()+P.headRadius*P.defaultPrecision*0.999))move=lastHeadPosition.clone().sub(head);
+  }
+  if(move.lengthSq()>0){dolly.position.add(move);dolly.updateMatrixWorld(true);readHead();}
+  lastHeadPosition.copy(head);
+  for(const h of hand){
+    const travel=currentHand(h).sub(h.last);
+    const it=iterative(h.last,P.minimumRaycastDistance,travel,P.defaultPrecision,!both);
+    if(it.hit){h.last.copy(it.end);if(h.isLeft)lCol=true;else rCol=true;}
+    else h.last.copy(currentHand(h));
+  }
+  // StoreVelocities (rig transform velocity)
+  velocityIndex=(velocityIndex+1)%P.velocityHistorySize;
+  const oldest=velocityHistory[velocityIndex];
+  const curV=dolly.position.clone().sub(lastPosition).divideScalar(Math.max(dt,1e-4));
+  denormalizedVelocityAverage.add(curV.clone().sub(oldest).divideScalar(P.velocityHistorySize));
+  velocityHistory[velocityIndex]=curV;lastPosition.copy(dolly.position);
+  if(lCol||rCol){
+    const m=denormalizedVelocityAverage.length();
+    if(m>P.velocityLimit){
+      if(m*P.jumpMultiplier>P.maxJumpSpeed)rig.vel.copy(denormalizedVelocityAverage).normalize().multiplyScalar(P.maxJumpSpeed);
+      else rig.vel.copy(denormalizedVelocityAverage).multiplyScalar(P.jumpMultiplier);
+    }
+  }
+  for(const h of hand){
+    const col=h.isLeft?lCol:rCol;if(!col)continue;
+    const c=currentHand(h);
+    if(c.distanceTo(h.last)>P.unStickDistance){
+      const d=c.clone().sub(head);
+      if(!sphereCast(head,P.minimumRaycastDistance*P.defaultPrecision,d,d.length()-P.minimumRaycastDistance)){
+        h.last.copy(c);if(h.isLeft)lCol=false;else rCol=false;
+      }
+    }
+  }
+  L.follower.copy(L.last);R.follower.copy(R.last);
+  if(lCol&&!L.was)buzz(L);if(rCol&&!R.was)buzz(R);
+  L.was=lCol;R.was=rCol;
+}
+function turn(deg){ // Player.Turn: rotate the rig around the head
+  const a=deg*Math.PI/180,q=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),a);
+  readHead();
+  dolly.position.sub(head).applyQuaternion(q).add(head);dolly.rotation.y+=a;dolly.updateMatrixWorld(true);
+  denormalizedVelocityAverage.applyQuaternion(q);for(const v of velocityHistory)v.applyQuaternion(q);
+  lastPosition.copy(dolly.position);
+}
+function buzz(h){try{h.src?.gamepad?.hapticActuators?.[0]?.pulse(0.35,35);}catch(e){}}
+
+// ---------- rigidbody: gravity, head sphere + body capsule (prefab: r 0.15, height 0.5, 0.24 below head) ----------
+const rig={vel:V()};
+const R0=0.15;
+const seg=new THREE.Line3(),tp=V(),cp=V(),dir=V(),box=new THREE.Box3();
+const BODY_DROP=0.49; // head to bottom of the body capsule
+function shiftRig(v){dolly.position.add(v);dolly.updateMatrixWorld(true);readHead();}
+function physicsStep(dt){
+  if(!OP.flying)rig.vel.y-=9.81*dt;
+  const prev=head.clone();
+  dolly.position.addScaledVector(rig.vel,dt);dolly.updateMatrixWorld(true);readHead();
+  // never pass through a surface in one step
+  const step=head.clone().sub(prev);
+  if(step.lengthSq()>1e-10){const h=raycast(prev,step,step.length()+R0);
+    if(h){const back=h.point.clone().addScaledVector(step.normalize(),-R0).sub(head);shiftRig(back);
+      const into=rig.vel.dot(step);if(into>0)rig.vel.addScaledVector(step,-into);}}
+  // floor: keep the bottom of the body on top of whatever is under the head
+  const fh=raycast(head,new THREE.Vector3(0,-1,0),BODY_DROP+0.05);
+  if(fh&&fh.distance<BODY_DROP){shiftRig(new THREE.Vector3(0,BODY_DROP-fh.distance,0));if(rig.vel.y<0)rig.vel.y=0;
+    const f=Math.max(0,1-6*dt);rig.vel.x*=f;rig.vel.z*=f;}
+  seg.start.set(head.x,head.y-0.49+R0,head.z);seg.end.copy(head);
+  const s0=seg.start.clone();
+  box.makeEmpty();box.expandByPoint(seg.start);box.expandByPoint(seg.end);box.expandByScalar(R0);
+  bvh.shapecast({
+    intersectsBounds:b=>b.intersectsBox(box),
+    intersectsTriangle:tri=>{const d=tri.closestPointToSegment(seg,tp,cp);
+      if(d<R0){const depth=R0-d;dir.subVectors(cp,tp);if(dir.lengthSq()<1e-12)return;dir.normalize();
+        seg.start.addScaledVector(dir,depth);seg.end.addScaledVector(dir,depth);}}
+  });
+  const delta=seg.start.clone().sub(s0);
+  if(delta.lengthSq()>1e-12){
+    dolly.position.add(delta);dolly.updateMatrixWorld(true);readHead();
+    const n=delta.normalize(),into=rig.vel.dot(n);if(into<0)rig.vel.addScaledVector(n,-into);
+    if(n.y>0.5){const f=Math.max(0,1-6*dt);rig.vel.x*=f;rig.vel.z*=f;}
+  }
+}
+
+// ---------- hand visuals ----------
+const handMat=new THREE.MeshStandardMaterial({color:0x3b2f27,roughness:0.9});
+const touchMat=new THREE.MeshStandardMaterial({color:0xf5c400,roughness:0.6});
+const handMesh=hand.map(()=>{const m=new THREE.Mesh(new THREE.SphereGeometry(0.06,20,14),handMat);m.visible=false;scene.add(m);return m;});
+
+// ---------- player model (Gilla VR player model) ----------
+let avatar=null,eyeOffset=V();const AB={};
+function setupAvatar(root){
+  avatar=root;scene.add(avatar);avatar.visible=false;
+  avatar.traverse(o=>{if(o.isMesh){o.frustumCulled=false;}if(o.isBone){AB[o.name.replace(/_\d+$/,'')]=o;o.userData.rest=o.quaternion.clone();}});
+  avatar.updateMatrixWorld(true);
+  const a=AB.eye_L.getWorldPosition(V()),b=AB.eye_R.getWorldPosition(V());
+  eyeOffset.addVectors(a,b).multiplyScalar(0.5);eyeOffset.z-=0.02;
+  // rest frame of each model hand: fingers direction + palm normal, used to match the controller's rotation
+  for(const side of ['L','R']){
+    const hd=AB['hand_'+side],H=hd.getWorldPosition(V()),i1=AB['index1_'+side].getWorldPosition(V()),p1=AB['pinkie1_'+side].getWorldPosition(V());
+    const F=i1.clone().add(p1).multiplyScalar(0.5).sub(H).normalize(),A=p1.clone().sub(i1).normalize();
+    const P=new THREE.Vector3().crossVectors(F,A).normalize();if(side==='L')P.negate();
+    const Mm=new THREE.Matrix4().makeBasis(F,P,new THREE.Vector3().crossVectors(F,P));
+    // controller grip space: fingers along -Z, palm toward +X (left) / -X (right)
+    const F2=new THREE.Vector3(0,0,-1),P2=new THREE.Vector3(side==='L'?1:-1,0,0);
+    const Mg=new THREE.Matrix4().makeBasis(F2,P2,new THREE.Vector3().crossVectors(F2,P2));
+    const Rq=new THREE.Quaternion().setFromRotationMatrix(Mg.multiply(Mm.clone().transpose()));
+    hd.userData.gripOff=Rq.multiply(hd.getWorldQuaternion(new THREE.Quaternion()));
+  }
+  AB.head.scale.setScalar(0.001); // first person: hide the head (and eyes) so it doesn't block the view
+}
+const _q1=new THREE.Quaternion(),_q2=new THREE.Quaternion(),_v1=V(),_v2=V(),_v3=V();
+function aim(bone,child,target){
+  bone.updateMatrixWorld(true);
+  const bp=bone.getWorldPosition(V()),cp=child.getWorldPosition(V());
+  const cur=cp.sub(bp),want=target.clone().sub(bp);
+  if(cur.lengthSq()<1e-10||want.lengthSq()<1e-10)return;
+  const dq=new THREE.Quaternion().setFromUnitVectors(cur.normalize(),want.normalize());
+  bone.getWorldQuaternion(_q1);_q1.premultiply(dq);
+  bone.parent.getWorldQuaternion(_q2).invert();
+  bone.quaternion.copy(_q2.multiply(_q1));bone.updateMatrixWorld(true);
+}
+function armIK(side,target,yaw,B=AB){
+  const up=B['upperarm_'+side],lo=B['lowerarm_'+side],hd=B['hand_'+side];
+  const S=up.getWorldPosition(V()),E0=lo.getWorldPosition(V()),H0=hd.getWorldPosition(V());
+  const a=S.distanceTo(E0),b=E0.distanceTo(H0);
+  const toT=target.clone().sub(S);let d=Math.min(toT.length(),(a+b)*0.999);d=Math.max(d,Math.abs(a-b)+1e-3);
+  const dir=toT.normalize();
+  const along=(a*a-b*b+d*d)/(2*d),h=Math.sqrt(Math.max(0,a*a-along*along));
+  const sgn=side==='L'?1:-1; // elbows point down, out and a little back
+  const pole=new THREE.Vector3(sgn*0.6,-1,-0.3).applyAxisAngle(new THREE.Vector3(0,1,0),yaw);
+  pole.addScaledVector(dir,-pole.dot(dir));if(pole.lengthSq()<1e-6)pole.set(0,-1,0);pole.normalize();
+  const E=S.clone().addScaledVector(dir,along).addScaledVector(pole,h);
+  const T=S.clone().addScaledVector(dir,d);
+  aim(up,lo,E);aim(lo,hd,T);
+}
+function updateAvatar(){
+  if(!avatar)return;
+  avatar.visible=true;
+  const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(_q1));
+  const yaw=Math.atan2(-f.x,-f.z)+Math.PI; // model faces +z
+  avatar.rotation.set(0,yaw,0);
+  avatar.position.copy(head).sub(eyeOffset.clone().applyAxisAngle(new THREE.Vector3(0,1,0),yaw));
+  for(const k in AB){const bn=AB[k];if(bn.userData.rest&&/arm|hand/.test(k))bn.quaternion.copy(bn.userData.rest);}
+  avatar.updateMatrixWorld(true);
+  armIK('L',hand[0].follower,yaw);armIK('R',hand[1].follower,yaw);
+  hand.forEach((h,i)=>{if(!h.grip)return;const hd=AB[i?'hand_R':'hand_L'],lo=hd.parent;
+    const q=h.grip.getWorldQuaternion(new THREE.Quaternion()).multiply(hd.userData.gripOff);
+    // twist the forearm along with the hand so the wrist doesn't look snapped
+    const cur=hd.getWorldQuaternion(new THREE.Quaternion());
+    const D=q.clone().multiply(cur.invert());
+    const ax=hd.getWorldPosition(V()).sub(lo.getWorldPosition(V())).normalize();
+    const pr=ax.dot(new THREE.Vector3(D.x,D.y,D.z));
+    const tw=new THREE.Quaternion(ax.x*pr,ax.y*pr,ax.z*pr,D.w);
+    if(tw.lengthSq()>1e-8){tw.normalize();if(tw.w<0){tw.x=-tw.x;tw.y=-tw.y;tw.z=-tw.z;tw.w=-tw.w;}
+      tw.slerp(new THREE.Quaternion(),0.35); // forearm takes ~65% of the twist
+      const lw=lo.getWorldQuaternion(new THREE.Quaternion()).premultiply(tw);
+      lo.quaternion.copy(lo.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(lw));lo.updateMatrixWorld(true);}
+    hd.quaternion.copy(lo.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(q));hd.updateMatrixWorld(true);});
+}
+
+// ---------- the Grinner (monster) ----------
+// It walks only on a precomputed grid of floor spots. The starting room is left out of that grid,
+// so it can never go in there.
+let NAV=null,RNAV=null,RNAVS=null,SNAV=null; // SNAV: a grid for the starting room only, for monsters you spawn in there
+const NAVG=()=>NAV; // RNAV: the AI Test Room's grid for its current layout (RNAVS: empty / with obstacles)
+async function loadNav(buf){
+  const j=JSON.parse(new TextDecoder().decode(buf));
+  const gz=b64('x,'+j.gz);
+  const raw=new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const C=j.NX*j.NZ,cnt=raw.subarray(0,C),H16=new Int16Array(raw.slice(C,C+j.N*2).buffer),mask=raw.subarray(C+j.N*2,C+j.N*3);
+  const start=new Uint32Array(C+1);for(let c=0;c<C;c++)start[c+1]=start[c]+cnt[c];
+  const col=new Int32Array(j.N),H=new Float32Array(j.N);for(let c=0;c<C;c++)for(let k=start[c];k<start[c+1];k++){col[k]=c;H[k]=H16[k]/100;}
+  const D=[[1,0],[-1,0],[0,1],[0,-1]],nb=new Int32Array(j.N*4).fill(-1);
+  for(let n=0;n<j.N;n++){const i=Math.floor(col[n]/j.NZ),jj=col[n]%j.NZ;
+    for(let d=0;d<4;d++){if(!(mask[n]>>d&1))continue;const a=i+D[d][0],b=jj+D[d][1];if(a<0||b<0||a>=j.NX||b>=j.NZ)continue;
+      const c2=a*j.NZ+b;let best=-1,bd=0.46;for(let k=start[c2];k<start[c2+1];k++){const dh=Math.abs(H[k]-H[n]);if(dh<bd){bd=dh;best=k;}}nb[n*4+d]=best;}}
+  NAV={...j,start,col,H,nb,seen:new Uint32Array(j.N),prev:new Int32Array(j.N),stamp:0,q:new Int32Array(j.N)};
+}
+function navPos(n,out=V(),NAV=NAVG()){const i=Math.floor(NAV.col[n]/NAV.NZ),j=NAV.col[n]%NAV.NZ;return out.set(NAV.X0+i*NAV.S,NAV.H[n],NAV.Z0+j*NAV.S);}
+function navFind(p,up=0.6,down=3,maxR=2,NAV=NAVG()){
+  const ci=Math.round((p.x-NAV.X0)/NAV.S),cj=Math.round((p.z-NAV.Z0)/NAV.S);let best=-1,bs=1e9;
+  for(let r=0;r<=maxR&&best<0;r++)for(let a=ci-r;a<=ci+r;a++)for(let b=cj-r;b<=cj+r;b++){if(a<0||b<0||a>=NAV.NX||b>=NAV.NZ)continue;const c=a*NAV.NZ+b;
+    for(let k=NAV.start[c];k<NAV.start[c+1];k++){const dh=p.y-NAV.H[k];if(dh<-up||dh>down)continue;const sc=Math.abs(a-ci)+Math.abs(b-cj)+dh*0.5;if(sc<bs){bs=sc;best=k;}}}
+  return best;}
+// breadth-first search from n0; stops at target (returns path) or after maxN nodes (returns a random far node's path)
+function navSearch(n0,target,maxN,N=NAV){
+  const st=++N.stamp;let h=0,t=0;N.q[t++]=n0;N.seen[n0]=st;N.prev[n0]=-1;let last=n0;
+  while(h<t&&t<maxN){const n=N.q[h++];if(n===target){last=n;break;}
+    for(let d=0;d<4;d++){const m=N.nb[n*4+d];if(m<0||N.seen[m]===st)continue;N.seen[m]=st;N.prev[m]=n;N.q[t++]=m;}}
+  if(target>=0&&N.seen[target]!==st)return null;
+  if(target<0)last=N.q[Math.max(0,Math.floor(t*0.6+Math.random()*t*0.4)-1)];
+  const path=[];for(let n=target>=0?target:last;n>=0;n=N.prev[n])path.push(n);return path.reverse();}
+
+// The main grid leaves the starting room out, so monsters can never walk in there on their own. A Grinner you
+// spawn inside the room gets this separate grid of the room's floor instead, so it stays in there.
+function buildStartNav(){
+  const R=START_ROOM,S=0.5,X0=R.x0+0.25,Z0=R.z0+0.25,NX=Math.floor((R.x1-R.x0-0.5)/S)+1,NZ=Math.floor((R.z1-R.z0-0.5)/S)+1;
+  const node=new Int32Array(NX*NZ).fill(-1),H=[],col=[],down=new THREE.Vector3(0,-1,0),up=new THREE.Vector3(0,1,0);
+  const dirs=[0,1,2,3,4,5,6,7].map(k=>new THREE.Vector3(Math.cos(k*Math.PI/4),0,Math.sin(k*Math.PI/4)));
+  for(let i=0;i<NX;i++)for(let j=0;j<NZ;j++){
+    const x=X0+i*S,z=Z0+j*S,h=raycast(new THREE.Vector3(x,2.0,z),down,3);
+    if(!h||h.normal.y<0.7)continue;const fy=h.point.y;
+    if(!inStartRoom(new THREE.Vector3(x,fy+0.9,z)))continue;
+    if(raycast(new THREE.Vector3(x,fy+0.05,z),up,1.7))continue; // room to stand
+    const o=new THREE.Vector3(x,fy+0.6,z);if(dirs.some(d=>raycast(o,d,0.4)))continue; // not hugging a wall or prop
+    node[i*NZ+j]=H.length;H.push(fy);col.push(i*NZ+j);
+  }
+  const N=H.length,C=NX*NZ,start=new Uint32Array(C+1);for(let c=0;c<C;c++)start[c+1]=start[c]+(node[c]>=0?1:0);
+  const nb=new Int32Array(N*4).fill(-1),D=[[1,0],[-1,0],[0,1],[0,-1]];
+  for(let n=0;n<N;n++){const i=Math.floor(col[n]/NZ),j=col[n]%NZ;
+    for(let d=0;d<4;d++){const a=i+D[d][0],b=j+D[d][1];if(a<0||b<0||a>=NX||b>=NZ)continue;const m=node[a*NZ+b];if(m>=0&&Math.abs(H[m]-H[n])<0.46)nb[n*4+d]=m;}}
+  return {X0,Z0,S,NX,NZ,N,start,col:Int32Array.from(col),H:Float32Array.from(H),nb,seen:new Uint32Array(N),prev:new Int32Array(N),stamp:0,q:new Int32Array(N)};
+}
+let grinnerSrc=null;const mons=[];
+function setupMonster(g){grinnerSrc=g;SNAV=buildStartNav();RNAVS={f:roomNav(false),o:roomNav(true)};RNAV=RNAVS.f;spawnMonster(navFind(new THREE.Vector3(40,-4.4,96.5)));}
+function spawnMonster(node,N=NAV){
+  if(!grinnerSrc||node<0)return null;
+  const obj=mons.length?cloneSkinned(grinnerSrc.scene):grinnerSrc.scene;
+  obj.traverse(o=>{if(o.isMesh)o.frustumCulled=false;});scene.add(obj);
+  const m={obj,nav:N,hold:0,trainer:false,lastSeen:-1,searchT:0,mixer:new THREE.AnimationMixer(obj),act:{},cur:null,node,pos:navPos(node,V(),N),yaw:Math.random()*6.28,state:'wander',path:[],pi:0,timer:0,repath:Math.random()*0.4,killT:-1};
+  for(const c of grinnerSrc.animations)m.act[c.name]=m.mixer.clipAction(c);
+  m.act.Kill.setLoop(THREE.LoopOnce);m.act.Kill.clampWhenFinished=true;
+  play(m,'Idle');mons.push(m);return m;
+}
+function clearMonsters(){for(const m of mons){scene.remove(m.obj);m.mixer.stopAllAction();}mons.length=0;}
+function play(m,name,fade=0.25){const a=m.act[name];if(!a||m.cur===a)return;a.reset().play();if(m.cur)a.crossFadeFrom(m.cur,fade,false);m.cur=a;}
+const redMat=new THREE.MeshBasicMaterial({color:0x880000,transparent:true,opacity:0,side:THREE.BackSide,depthTest:false,depthWrite:false});
+const redBall=new THREE.Mesh(new THREE.SphereGeometry(0.25,16,12),redMat);redBall.renderOrder=999;redBall.visible=false;camera.add(redBall);
+let killing=0;
+// speeds match the animations (how fast its hands push the ground back), so nothing slides
+const RUN_SPEED=4.0,WALK_SPEED=0.9,SEARCH_SPEED=1.5,KILL_LEN=3.0,WALK_ANIM_SPEED=1.05,RUN_ANIM_SPEED=6.75; // a well-trained AI can just outrun this; a weak one gets caught
+// eyesight: it only notices you inside its view cone, within range, with nothing in between
+const SIGHT_RANGE=22,SIGHT_COS=Math.cos(55*Math.PI/180),CHASE_COS=Math.cos(85*Math.PI/180);
+function canSee(m,tp){
+  const hx=tp.x-m.pos.x,hz=tp.z-m.pos.z,hd=Math.hypot(hx,hz);
+  if(hd>SIGHT_RANGE)return false;
+  if(hd>0.6){const fx=Math.sin(m.yaw),fz=Math.cos(m.yaw);if((fx*hx+fz*hz)/hd<(m.state==='chase'?CHASE_COS:SIGHT_COS))return false;}
+  const eye=new THREE.Vector3(m.pos.x+Math.sin(m.yaw)*0.35,m.pos.y+1.5,m.pos.z+Math.cos(m.yaw)*0.35);
+  const to=tp.clone().sub(eye),dist=to.length();
+  const hit=raycast(eye,to,dist);return !hit||hit.distance>dist-0.25;
+}
+// jumpscare shriek, made with Web Audio (no sound file needed)
+let actx=null;
+function scream(){
+  if(!actx)return;const t=actx.currentTime,out=actx.createGain();out.gain.setValueAtTime(0,t);
+  out.gain.linearRampToValueAtTime(0.9,t+0.04);out.gain.setValueAtTime(0.9,t+0.9);out.gain.exponentialRampToValueAtTime(0.001,t+2.4);
+  const comp=actx.createDynamicsCompressor();out.connect(comp);comp.connect(actx.destination);
+  const len=actx.sampleRate*2.5,nb=actx.createBuffer(1,len,actx.sampleRate),d=nb.getChannelData(0);for(let i=0;i<len;i++)d[i]=Math.random()*2-1;
+  const noise=actx.createBufferSource();noise.buffer=nb;const bp=actx.createBiquadFilter();bp.type='bandpass';bp.Q.value=3;
+  bp.frequency.setValueAtTime(2600,t);bp.frequency.exponentialRampToValueAtTime(700,t+2.2);noise.connect(bp);bp.connect(out);noise.start(t);noise.stop(t+2.5);
+  const shaper=actx.createWaveShaper();const cv=new Float32Array(256);for(let i=0;i<256;i++){const x=i/128-1;cv[i]=Math.tanh(x*6);}shaper.curve=cv;
+  const vg=actx.createGain();vg.gain.value=0.35;shaper.connect(vg);vg.connect(out);
+  for(const [f0,det] of [[880,0],[934,12],[620,-7]]){const o=actx.createOscillator();o.type='sawtooth';o.frequency.setValueAtTime(f0,t);
+    o.frequency.exponentialRampToValueAtTime(f0*0.45,t+2.3);o.detune.value=det;
+    const lfo=actx.createOscillator(),lg=actx.createGain();lfo.frequency.value=23;lg.gain.value=f0*0.06;lfo.connect(lg);lg.connect(o.frequency);
+    o.connect(shaper);o.start(t);o.stop(t+2.5);lfo.start(t);lfo.stop(t+2.5);}
+}
+function updateMonsters(dt){
+  if(!NAV)return;
+  for(const m of mons)updateMonster(m,dt);
+  if(!killing&&redBall.visible){redMat.opacity-=dt*1.5;if(redMat.opacity<=0){redMat.opacity=0;redBall.visible=false;}}
+}
+function updateMonster(mon,dt){
+  if(mon.node<0)return;
+  mon.mixer.update(dt);const N=mon.nav;
+  const hx=head.x-mon.pos.x,hz=head.z-mon.pos.z,hd=Math.hypot(hx,hz);
+  if(mon.state==='kill'&&mon.victim){ // caught an AI: plays the Kill animation where it stands
+    mon.killT+=dt;if(mon.killT>=KILL_LEN){mon.state='wander';mon.path=[];mon.victim=null;play(mon,'Idle',0.2);}
+  }else if(mon.state==='kill'){
+    mon.killT+=dt;
+    if(!mon.killed){
+      // jumpscare: keep its face right in front of yours for the whole Kill animation
+      const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(_q1));f.y=0;if(f.lengthSq()<1e-6)f.set(0,0,-1);f.normalize();
+      mon.yaw=Math.atan2(-f.x,-f.z);
+      mon.obj.position.copy(head).addScaledVector(f,1.0);mon.obj.position.y-=1.65;mon.obj.rotation.set(0,mon.yaw,0);
+      if(mon.killT>KILL_LEN-0.7){redMat.opacity=Math.min(0.9,(mon.killT-(KILL_LEN-0.7))*2.5);redBall.visible=true;}
+      if(mon.killT>=KILL_LEN){mon.killed=true;killing--;mon.state='wander';mon.path=[];play(mon,'Idle',0);respawn();}
+      return;
+    }
+  }else{
+    if(mon.hold>0){mon.hold-=dt;play(mon,'Idle');mon.obj.position.copy(mon.pos);mon.obj.rotation.set(0,mon.yaw,0);return;} // waits at the start line
+    mon.repath-=dt;
+    if(mon.repath<=0){mon.repath=0.25;
+      // look at everyone it could chase (you and any AIs) and go after the closest one it can see; the lesson Grinner only chases the AI
+      let best=null,bd=1e9;
+      const cands=killing||mon.trainer?[]:[{pos:head,ai:null}];for(const a of ais)if(!a.caught)cands.push({pos:a.ape.pos,ai:a});
+      for(const c of cands){const d=c.pos.distanceTo(mon.pos);if(d<bd&&canSee(mon,c.pos)){bd=d;best=c;}}
+      const pn=best?navFind(best.pos,0.3,2.6,2,N):-1;
+      const p=pn>=0?navSearch(mon.node,pn,9000,N):null;
+      if(p&&p.length<140){mon.state='chase';mon.path=p;mon.pi=1;mon.lastSeen=pn;mon.target=best;}
+      else if(mon.state==='chase'){
+        // lost sight of you: go to where it last saw you, then look around
+        mon.state='search';mon.searchT=4;mon.path=mon.lastSeen>=0?(navSearch(mon.node,mon.lastSeen,9000,N)||[]):[];mon.pi=1;}
+    }
+    if(mon.state==='search'&&mon.pi>=mon.path.length){
+      mon.searchT-=dt;mon.yaw+=dt*1.3*Math.sin(mon.searchT*1.7); // looks left and right
+      if(mon.searchT<=0){mon.state='wander';mon.path=[];}}
+    if(mon.state==='wander'&&mon.pi>=mon.path.length){mon.path=navSearch(mon.node,-1,1200,N)||[];mon.pi=1;}
+    const tai=mon.state==='chase'&&mon.target&&mon.target.ai;
+    const tp=tai?tai.ape.pos:head,tdx=tp.x-mon.pos.x,tdz=tp.z-mon.pos.z,tdy=tp.y-mon.pos.y;
+    if(tai&&!tai.caught&&Math.hypot(tdx,tdz)<1.0&&tdy>-0.6&&tdy<2.4){
+      mon.state='kill';mon.killT=0;mon.victim=tai;tai.caught=1.4;mon.yaw=Math.atan2(tdx,tdz);play(mon,'Kill',0.1);
+    }else if(mon.state==='chase'&&!tai&&!killing&&hd<1.0&&head.y-mon.pos.y>-0.6&&head.y-mon.pos.y<2.4){
+      mon.state='kill';mon.killT=0;mon.killed=false;killing++;play(mon,'Kill',0);
+      if(OP.open)closePanel();rig.vel.set(0,0,0);scream();
+      for(const h of hand)try{h.src?.gamepad?.hapticActuators?.[0]?.pulse(1,1200);}catch(e){}
+    }else{
+      const sp=mon.state==='chase'?RUN_SPEED:mon.state==='search'?SEARCH_SPEED:WALK_SPEED;let move=sp*dt;const tgt=V();
+      if(N.climbSlow&&mon.pi<mon.path.length&&(N.H[mon.path[mon.pi]]>0.05||N.H[mon.node]>0.05))move*=0.45; // climbing over obstacles slows it down
+      while(move>0&&mon.pi<mon.path.length){navPos(mon.path[mon.pi],tgt,N);
+        const dx=tgt.x-mon.pos.x,dz=tgt.z-mon.pos.z,dl=Math.hypot(dx,dz);
+        if(dl<=move){mon.pos.x=tgt.x;mon.pos.z=tgt.z;mon.node=mon.path[mon.pi++];move-=dl;}
+        else{mon.pos.x+=dx/dl*move;mon.pos.z+=dz/dl*move;move=0;
+          const want=Math.atan2(dx,dz);let dy=want-mon.yaw;dy=Math.atan2(Math.sin(dy),Math.cos(dy));mon.yaw+=dy*Math.min(1,dt*8);}}
+      mon.pos.y+=(N.H[mon.node]-mon.pos.y)*Math.min(1,dt*10);
+      const moving=mon.pi<mon.path.length;
+      play(mon,!moving?'Idle':mon.state==='chase'?'Run':'Walk');
+      mon.act.Run.timeScale=RUN_SPEED/RUN_ANIM_SPEED;mon.act.Walk.timeScale=(mon.state==='search'?SEARCH_SPEED:WALK_SPEED)/WALK_ANIM_SPEED;
+    }
+  }
+  mon.obj.position.copy(mon.pos);mon.obj.rotation.set(0,mon.yaw,0);
+}
+
+// ---------- learning AI ----------
+// Each AI is a gorilla with the same body physics as you. They share one brain (ai.js). While any AI exists,
+// invisible practice copies try small changes to the brain in the background and it keeps the ones that
+// moved furthest, so the AIs get better at moving with their arms over time. The brain is saved in this browser.
+const AI_DT=1/30,Y_AXIS=new THREE.Vector3(0,1,0),AI_START=new THREE.Vector3(-8,0.9,61);
+let AIQ=null,brain=null,aiTemplate=null,aiBlueMap=null;const ais=[];
+function loadBrain(){try{const j=localStorage.getItem('gillaBrain2');if(j)return Learner.fromJSON(JSON.parse(j));}catch(e){}return new Learner();}
+function saveBrain(){try{localStorage.setItem('gillaBrain2',JSON.stringify(brain.toJSON()));}catch(e){}}
+function setupAI(plScene){aiTemplate=cloneSkinned(plScene);AIQ=makeQueries(bvh);brain=loadBrain();loadHuman();hunterBrain=loadHunter();updatePlate();updateHunterPlate();}
+function blueFur(map){ // recolour the green fur blue so AIs are easy to tell apart from you
+  if(aiBlueMap)return aiBlueMap;
+  try{const img=map.image,c=document.createElement('canvas');c.width=img.width;c.height=img.height;
+    const g=c.getContext('2d');g.drawImage(img,0,0);const d=g.getImageData(0,0,c.width,c.height),a=d.data;
+    for(let i=0;i<a.length;i+=4){const r=a[i],gg=a[i+1],b=a[i+2];a[i]=Math.min(255,b*0.8+r*0.2);a[i+1]=Math.min(255,r*0.6+b*0.4);a[i+2]=gg;}
+    g.putImageData(d,0,0);aiBlueMap=new THREE.CanvasTexture(c);aiBlueMap.colorSpace=map.colorSpace;aiBlueMap.flipY=map.flipY;}
+  catch(e){aiBlueMap=map;}
+  return aiBlueMap;}
+const plateC=document.createElement('canvas');plateC.width=256;plateC.height=64;const plateTex=new THREE.CanvasTexture(plateC);plateTex.colorSpace=THREE.SRGBColorSpace;
+function updatePlate(){const g=plateC.getContext('2d');g.clearRect(0,0,256,64);g.fillStyle='rgba(10,20,40,0.7)';g.beginPath();g.roundRect(4,8,248,48,24);g.fill();
+  g.fillStyle='#bfe0ff';g.font='bold 28px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText('AI · Gen '+(brain?brain.gen:0),128,33);plateTex.needsUpdate=true;}
+function makeAIBody(){
+  const obj=cloneSkinned(aiTemplate),B={};
+  obj.traverse(o=>{if(o.isMesh){o.frustumCulled=false;if(o.material.map&&/Body/.test(o.material.name)){o.material=o.material.clone();o.material.map=blueFur(o.material.map);}}
+    if(o.isBone){B[o.name.replace(/_\d+$/,'')]=o;o.userData.rest=o.quaternion.clone();}});
+  obj.updateMatrixWorld(true);const eye=B.eye_L.getWorldPosition(V()).add(B.eye_R.getWorldPosition(V())).multiplyScalar(0.5);eye.z-=0.02;
+  const plate=new THREE.Sprite(new THREE.SpriteMaterial({map:plateTex,depthWrite:false}));plate.scale.set(0.5,0.125,1);scene.add(plate);
+  scene.add(obj);return {obj,B,eye,plate};
+}
+function spawnAI(){
+  if(!AIQ)return false;readHead();
+  const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(_q1));f.y=0;if(f.lengthSq()<1e-6)f.set(0,0,-1);f.normalize();
+  const hit=raycast(head,f,1.6);const p=head.clone().addScaledVector(f,hit?Math.max(0,hit.distance-0.4):1.2);
+  const yaw=Math.atan2(-f.x,-f.z); // facing you
+  return !!makeAI(p,yaw);
+}
+function makeAI(p,yaw){
+  const ape=new Ape(AIQ);ape.reset(p,yaw);
+  const ai={threat:0,ape,body:makeAIBody(),goalYaw:yaw,turnT:2,phase:0,acc:0,prev:{pos:V(),h:[V(),V()],yaw},caught:0,seen:new Set(),stuck:0,lastCheck:p.clone(),exitIdx:-1,climbT:0,detour:0,stuckN:0};
+  savePrev(ai);ais.push(ai);return ai;
+}
+function removeAI(a){scene.remove(a.body.obj);scene.remove(a.body.plate);const i=ais.indexOf(a);if(i>=0)ais.splice(i,1);}
+function removeAIs(){for(const a of ais){scene.remove(a.body.obj);scene.remove(a.body.plate);}ais.length=0;TR.pop=null;}
+function wrapA(a){return Math.atan2(Math.sin(a),Math.cos(a));}
+function aiClear(ape,yaw,len){const o=new THREE.Vector3(ape.pos.x,ape.pos.y-0.3,ape.pos.z),f=new THREE.Vector3(Math.sin(yaw),0,Math.cos(yaw));const h=raycast(o,f,len);return h?h.distance:len;}
+function cellKey(x,z){return Math.round(x/2)+','+Math.round(z/2);}
+function aiThink(ai){ // where to go: explore new places, steer around walls, run from any Grinner it can see
+  const ape=ai.ape;ai.turnT-=AI_DT;ai.seen.add(cellKey(ape.pos.x,ape.pos.z));
+  let threat=null,td=14;
+  if(ai.cmd?.mode==='away'){const F=ai.cmd.from||head;threat={pos:F};td=Math.max(0.5,Math.hypot(F.x-ape.pos.x,F.z-ape.pos.z));}
+  for(const m of mons){if(m.state==='kill')continue;const d=m.pos.distanceTo(ape.pos);
+    if(d<td){const eye=m.pos.clone();eye.y+=1.5;const to=ape.pos.clone().sub(eye);const h=raycast(eye,to,to.length());if(!h||h.distance>to.length()-0.3){threat=m;td=d;}}}
+  for(const h of hunters){if(h.state==='kill')continue;const d=h.ape.pos.distanceTo(ape.pos);
+    if(d<td){const to=ape.pos.clone().sub(h.ape.pos);const hh=raycast(h.ape.pos,to,to.length());if(!hh||hh.distance>to.length()-0.3){threat={pos:h.ape.pos};td=d;}}}
+  ai.fleeing=!!threat;ai.threat=threat?Math.max(0,Math.min(1,1-td/10)):0;
+  if(steerCmd(ai,threat))return; // doing what you told it
+  const inRoom=inStartRoom(ape.pos);if(ai.climbT>0)ai.climbT-=AI_DT;if(ai.detour>0)ai.detour-=AI_DT;
+  const blocked=aiClear(ape,ai.goalYaw,1.5)<1.5;
+  if(!threat&&inRoom&&ai.detour<=0){ // in the starting room: head for a doorway
+    if(ai.exitIdx<0)ai.exitIdx=START_EXITS[0].distanceTo(ape.pos)<=START_EXITS[1].distanceTo(ape.pos)?0:1;
+    const e=START_EXITS[ai.exitIdx];ai.goalYaw=Math.atan2(e.x-ape.pos.x,e.z-ape.pos.z);ai.turnT=1;
+  }else if(!threat&&blocked&&ai.climbT<=0&&ai.turnT>-1&&Math.random()<0.35){ai.climbT=3;ai.turnT=3;} // sometimes try climbing the wall instead of turning
+  else if(threat||(ai.climbT<=0&&(ai.turnT<=0||blocked))){
+    let best=ai.goalYaw,bs=-1e9;
+    for(let k=0;k<16;k++){const y=k/16*Math.PI*2,len=aiClear(ape,y,8);
+      let sc=len-Math.abs(wrapA(y-ape.yaw))*0.8+Math.random()*1.5;
+      const ex=ape.pos.x+Math.sin(y)*Math.min(len,6),ez=ape.pos.z+Math.cos(y)*Math.min(len,6);if(!ai.seen.has(cellKey(ex,ez)))sc+=3;
+      if(threat){const away=Math.atan2(ape.pos.x-threat.pos.x,ape.pos.z-threat.pos.z);sc+=8*Math.cos(wrapA(y-away))*Math.min(1,len/6)+len*0.6;} // away from it, but not into a dead end
+      if(len<1.5)sc-=20;if(sc>bs){bs=sc;best=y;}}
+    ai.goalYaw=best;ai.turnT=threat?0.5:3+Math.random()*4;
+  }
+  // stuck for 3 seconds? try another way
+  if((ai.stuck+=AI_DT)>3){if(ai.lastCheck.distanceTo(ape.pos)<1){ai.turnT=0;ai.climbT=0;ai.goalYaw+=Math.PI*(0.5+Math.random());if(inRoom){ai.detour=2;if(++ai.stuckN%2===0)ai.exitIdx=1-ai.exitIdx;}}ai.lastCheck.copy(ape.pos);ai.stuck=0;}
+  const dy=wrapA(ai.goalYaw-ape.yaw),mx=2.5*AI_DT;ape.yaw+=Math.max(-mx,Math.min(mx,dy));
+}
+const _ss=new Float32Array(NIN);
+function savePrev(ai){ai.prev.pos.copy(ai.ape.pos);ai.prev.yaw=ai.ape.yaw;ai.prev.h[0].copy(ai.ape.hands[0].last);ai.prev.h[1].copy(ai.ape.hands[1].last);}
+function updateAIs(dt){
+  if(!brain)return;
+  for(const ai of ais){
+    const ape=ai.ape;
+    if(ai.caught>0){ai.caught-=dt;if(ai.caught<=0){ai.caught=0;if(LES.on&&ai===LES.ai){lessonCaught();continue;}ape.reset(AI_START,-Math.PI/2);ai.goalYaw=-Math.PI/2;ai.seen.clear();ai.exitIdx=-1;savePrev(ai);}}
+    else{
+      ai.acc+=dt;
+      while(ai.acc>=AI_DT){ai.acc-=AI_DT;savePrev(ai);
+        aiThink(ai);ai.phase+=2*Math.PI*freq(brain.theta)*AI_DT;
+        ape.step(AI_DT,ai.rest?AI_REST:act(brain.theta,senses(ape,ai.phase,0,_ss,ai.threat)));
+        if(ape.pos.y<-45){ape.reset(AI_START,-Math.PI/2);ai.exitIdx=-1;savePrev(ai);}}
+    }
+    // draw between physics steps so it moves smoothly
+    const t=ai.caught?1:ai.acc/AI_DT,pv=ai.prev;
+    const hp=pv.pos.clone().lerp(ape.pos,t),yaw=pv.yaw+wrapA(ape.yaw-pv.yaw)*t;
+    const B=ai.body;B.obj.rotation.set(0,yaw,0);B.obj.position.copy(hp).sub(B.eye.clone().applyAxisAngle(Y_AXIS,yaw));
+    for(const k in B.B){const bn=B.B[k];if(bn.userData.rest&&/arm|hand/.test(k))bn.quaternion.copy(bn.userData.rest);}
+    // never draw the body sunk into the floor
+    const fl=raycast(hp,new THREE.Vector3(0,-1,0),1.2);if(fl){const base=B.obj.position.y,fy=fl.point.y;if(base<fy)B.obj.position.y=fy;}
+    B.obj.updateMatrixWorld(true);
+    armIK('L',pv.h[0].clone().lerp(ape.hands[0].last,t),yaw,B.B);armIK('R',pv.h[1].clone().lerp(ape.hands[1].last,t),yaw,B.B);
+    B.plate.position.copy(hp);B.plate.position.y+=0.42;B.obj.visible=B.plate.visible=!(ai.caught>0&&ai.caught<0.9);
+  }
+}
+// background practice: a few milliseconds per frame (more with Fast Learning)
+const TR={style:null,likes:[],pop:null,scores:[],speeds:[],climbs:[],stats:{},i:0,it:null,start:V(),yaw:0,who:0,mode:'go',opts:{},secs:4};
+function trainTick(budget){
+  if(!ais.length||!brain)return;
+  const t0=performance.now();
+  while(performance.now()-t0<budget){
+    if(!TR.pop&&LES.on){ // lesson practice: copies start where the AI is in the arena (or a random spot)
+      const k=LES.on,la=LES.ai;
+      if(la&&!la.caught&&brain.gen%3!==2&&raycast(la.ape.pos,new THREE.Vector3(0,-1,0),1.3)){TR.start.copy(la.ape.pos);TR.yaw=la.goalYaw;}
+      else{const [x,z]=randomSpot(ROOMV.obstOn);TR.start.set(x,0.9,z);TR.yaw=Math.atan2(ROOM_CX-x,ROOM_CZ-z)+(Math.random()-0.5)*2;} // sometimes from a random spot
+      TR.mode='lesson';TR.secs=5;TR.opts=hasMonster(k)?{chaser:{gap:3.5+Math.random()*2.5,speed:RUN_SPEED}}:{};
+      TR.pop=brain.sample();TR.scores=[];TR.speeds=[];TR.climbs=[];TR.likes=[];TR.i=0;TR.it=null;}
+    if(!TR.pop){
+      TR.opts={};TR.secs=4;
+      const ai=ais[TR.who++%ais.length];
+      if(!ai.caught&&raycast(ai.ape.pos,new THREE.Vector3(0,-1,0),1.3)){TR.start.copy(ai.ape.pos);TR.yaw=ai.goalYaw;}
+      else if(TR.start.lengthSq()===0){TR.start.copy(AI_START);TR.yaw=-Math.PI/2;}
+      TR.mode='go';if(brain.gen%3===2){const wy=nearestWallYaw(AIQ,TR.start,3);if(wy!==null){TR.mode='climb';TR.yaw=wy;}} // every third round: a wall-climbing drill
+      TR.pop=brain.sample();TR.scores=[];TR.speeds=[];TR.climbs=[];TR.likes=[];TR.i=0;TR.it=null;}
+    if(!TR.it)TR.it=practice(AIQ,TR.pop[TR.i],TR.start,TR.yaw,TR.secs,1/30,TR.stats,OP.humanStyle?{...TR.opts,style:TR.style||(TR.style=humanProfile())}:TR.opts);
+    const r=TR.it.next();
+    if(r.done){TR.scores.push(r.value);TR.speeds.push(TR.stats.speed||0);TR.climbs.push(TR.stats.climb||0);TR.likes.push(TR.stats.like||0);TR.it=null;TR.i++;
+      if(TR.i>=TR.pop.length){brain.update(TR.scores,TR.mode!=='climb'?TR.speeds:null);TR.style=null;
+        if(OP.humanStyle)brain.human=TR.likes.reduce((a,b)=>a+b,0)/TR.likes.length;
+        if(TR.mode==='climb'){brain.climb=TR.climbs.reduce((a,b)=>a+b,0)/TR.climbs.length;brain.bestClimb=Math.max(brain.bestClimb||0,...TR.climbs);}TR.pop=null;saveBrain();updatePlate();if(OP.open&&OP.page>=3)drawPanel();}}
+  }
+}
+function resetBrain(){brain=new Learner();TR.pop=null;drawSigns();try{localStorage.removeItem('gillaBrain2');}catch(e){}updatePlate();}
+
+// ---------- Grinner AI (learns to hunt) ----------
+// A Grinner with the same gorilla body and arm-swinging movement as the AIs, and its own brain that learns the same
+// way, but its practice copies are rewarded for catching something that runs away instead of escaping.
+// It hunts you and the AIs. It never goes into the starting room on its own (and won't chase anyone in there),
+// unless you spawned it inside the starting room: then that's its home and it can hunt in there.
+const hunters=[];let hunterBrain=null,HSCALE=0;
+const HUNT_RANGE=25,HUNT_COS=Math.cos(70*Math.PI/180),HUNT_CHASE_COS=Math.cos(100*Math.PI/180);
+function loadHunter(){try{const j=localStorage.getItem('gillaHunter1');if(j)return Learner.fromJSON(JSON.parse(j));}catch(e){}return new Learner();}
+function saveHunter(){try{localStorage.setItem('gillaHunter1',JSON.stringify(hunterBrain.toJSON()));}catch(e){}}
+const hPlateC=document.createElement('canvas');hPlateC.width=320;hPlateC.height=64;const hPlateTex=new THREE.CanvasTexture(hPlateC);hPlateTex.colorSpace=THREE.SRGBColorSpace;
+function updateHunterPlate(){const g=hPlateC.getContext('2d');g.clearRect(0,0,320,64);g.fillStyle='rgba(50,8,8,0.75)';g.beginPath();g.roundRect(4,8,312,48,24);g.fill();
+  g.fillStyle='#ffc0b0';g.font='bold 28px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText('Grinner AI · Gen '+(hunterBrain?hunterBrain.gen:0),160,33);hPlateTex.needsUpdate=true;}
+function makeHunter(p,yaw){
+  if(!grinnerSrc||!hunterBrain)return null;
+  const obj=cloneSkinned(grinnerSrc.scene),B={};obj.position.set(0,0,0);obj.rotation.set(0,0,0);
+  obj.traverse(o=>{if(o.isMesh)o.frustumCulled=false;if(o.isBone)B[o.name.replace(/_\d+$/,'')]=o;});
+  const mixer=new THREE.AnimationMixer(obj),actm={};for(const c of grinnerSrc.animations)actm[c.name]=mixer.clipAction(c);
+  actm.Kill.setLoop(THREE.LoopOnce);actm.Kill.clampWhenFinished=true;
+  const h={obj,B,mixer,act:actm,cur:null,ape:new Ape(AIQ),goalYaw:yaw,turnT:0,phase:0,acc:0,prev:{pos:V(),h:[V(),V()],yaw},state:'hunt',killT:0,killedPlayer:false,
+    target:null,lastSeen:V(),lastSeenT:0,seen:new Set(),stuck:0,lastCheck:p.clone(),lastOut:p.clone(),outT:0,prey:0,lesson:false,homeStart:false,hold:0};
+  play(h,'Run',0);
+  if(!HSCALE){mixer.update(0.01);obj.updateMatrixWorld(true);const e=B.eye_L.getWorldPosition(V()).add(B.eye_R.getWorldPosition(V())).multiplyScalar(0.5);
+    HSCALE=Math.max(0.4,Math.min(1.2,1.05/Math.max(0.3,e.y)));} // its eyes end up about where a gorilla player's head is
+  obj.scale.setScalar(HSCALE);scene.add(obj);
+  h.plate=new THREE.Sprite(new THREE.SpriteMaterial({map:hPlateTex,depthWrite:false}));h.plate.scale.set(0.62,0.125,1);scene.add(h.plate);
+  h.ape.reset(p,yaw);savePrevH(h);hunters.push(h);updateHunterPlate();return h;
+}
+function removeHunter(h){scene.remove(h.obj);scene.remove(h.plate);h.mixer.stopAllAction();const i=hunters.indexOf(h);if(i>=0)hunters.splice(i,1);if(h.killedPlayer)killing=Math.max(0,killing-1);if(LES.hunter===h)LES.hunter=null;}
+function spawnHunter(){
+  if(!AIQ||!grinnerSrc)return '';readHead();
+  const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(_q1));f.y=0;if(f.lengthSq()<1e-6)f.set(0,0,-1);f.normalize();
+  const hit=raycast(head,f,3.5);const p=head.clone().addScaledVector(f,hit?Math.max(0,hit.distance-0.5):3.5);
+  const sr=inStartRoom(head),h=makeHunter(p,Math.atan2(-f.x,-f.z));if(h)h.homeStart=sr; // spawned in the starting room: allowed in there
+  return sr?'Grinner AI spawned in the starting room':'Grinner AI spawned';
+}
+function savePrevH(h){h.prev.pos.copy(h.ape.pos);h.prev.yaw=h.ape.yaw;h.prev.h[0].copy(h.ape.hands[0].last);h.prev.h[1].copy(h.ape.hands[1].last);}
+function hunterSees(h,tp){
+  const ape=h.ape,dx=tp.x-ape.pos.x,dz=tp.z-ape.pos.z,d=Math.hypot(dx,dz);if(d>HUNT_RANGE)return false;
+  if(d>2){const c=(Math.sin(ape.yaw)*dx+Math.cos(ape.yaw)*dz)/d;if(c<(h.target?HUNT_CHASE_COS:HUNT_COS))return false;}
+  const to=tp.clone().sub(ape.pos),l=to.length();const hit=raycast(ape.pos,to,l);return !hit||hit.distance>l-0.3;
+}
+function hunterThink(h){
+  const ape=h.ape;h.turnT-=AI_DT;h.seen.add(cellKey(ape.pos.x,ape.pos.z));
+  const cands=[];
+  if(h.lesson){if(LES.ai&&!LES.ai.caught)cands.push({pos:LES.ai.ape.pos,ai:LES.ai});}
+  else{if(!killing&&(h.homeStart||!inStartRoom(head)))cands.push({pos:head,ai:null});for(const a of ais)if(!a.caught&&(h.homeStart||!inStartRoom(a.ape.pos))&&!(LES.on&&a===LES.ai))cands.push({pos:a.ape.pos,ai:a});}
+  let best=null,bd=1e9;for(const c of cands){const d=c.pos.distanceTo(ape.pos);if(d<bd&&hunterSees(h,c.pos)){bd=d;best=c;}}
+  if(best){h.target=best;h.lastSeen.copy(best.pos);h.lastSeenT=4;}
+  else if(h.lastSeenT>0){h.lastSeenT-=AI_DT;if(Math.hypot(h.lastSeen.x-ape.pos.x,h.lastSeen.z-ape.pos.z)<1.2)h.lastSeenT=0;}
+  if(!best&&h.lastSeenT<=0)h.target=null;
+  h.prey=best?Math.max(0,Math.min(1,1-bd/10)):0;
+  const goal=best?best.pos:h.lastSeenT>0?h.lastSeen:null;
+  const pick=(toward)=>{let by=h.goalYaw,bs=-1e9;for(let k=0;k<16;k++){const y=k/16*Math.PI*2,len=aiClear(ape,y,8);
+      let sc=Math.min(len,8)*0.6-Math.abs(wrapA(y-ape.yaw))*0.6+Math.random()*1.2;
+      if(toward!==null)sc+=8*Math.cos(wrapA(y-toward));else{const ex=ape.pos.x+Math.sin(y)*Math.min(len,6),ez=ape.pos.z+Math.cos(y)*Math.min(len,6);if(!h.seen.has(cellKey(ex,ez)))sc+=3;}
+      if(len<1.5)sc-=20;if(sc>bs){bs=sc;by=y;}}return by;};
+  if(goal){const direct=Math.atan2(goal.x-ape.pos.x,goal.z-ape.pos.z);
+    if(aiClear(ape,direct,1.5)>=1.5)h.goalYaw=direct; // straight at it
+    else if(h.turnT<=0){h.goalYaw=pick(direct);h.turnT=0.6;}} // a wall in the way: go around
+  else if(h.turnT<=0||aiClear(ape,h.goalYaw,1.5)<1.5){h.goalYaw=pick(null);h.turnT=3+Math.random()*4;} // nothing seen: explore
+  if((h.stuck+=AI_DT)>3){if(h.lastCheck.distanceTo(ape.pos)<1){h.goalYaw+=Math.PI*(0.5+Math.random());h.turnT=1.5;h.lastSeenT=0;}h.lastCheck.copy(ape.pos);h.stuck=0;}
+  const dy=wrapA(h.goalYaw-ape.yaw),mx=2.8*AI_DT;ape.yaw+=Math.max(-mx,Math.min(mx,dy));
+}
+function hunterCatch(h,t){
+  if(t.ai){t.ai.caught=1.4;h.state='kill';h.killT=0;play(h,'Kill',0.1);}
+  else{if(killing)return;h.state='kill';h.killT=0;h.killedPlayer=true;killing++;play(h,'Kill',0);
+    if(OP.open)closePanel();rig.vel.set(0,0,0);scream();for(const hd of hand)try{hd.src?.gamepad?.hapticActuators?.[0]?.pulse(1,1200);}catch(e){}}
+  hunterBrain.kills=(hunterBrain.kills||0)+1;saveHunter();h.target=null;h.lastSeenT=0;
+}
+const _he=V();
+function placeHunter(h,eyeAt,yaw){ // put the model so its eyes are at eyeAt
+  const o=h.obj;o.rotation.set(0,yaw,0);o.position.copy(eyeAt);o.updateMatrixWorld(true);
+  h.B.eye_L.getWorldPosition(_he).add(h.B.eye_R.getWorldPosition(_v1)).multiplyScalar(0.5);o.position.add(eyeAt.clone().sub(_he));
+}
+function updateHunters(dt){
+  if(!hunterBrain)return;
+  for(const h of [...hunters]){
+    const ape=h.ape;
+    if(h.state==='kill'){
+      h.killT+=dt;h.mixer.update(dt);
+      if(h.killedPlayer){ // jumpscare: its face right in front of yours
+        const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(_q1));f.y=0;if(f.lengthSq()<1e-6)f.set(0,0,-1);f.normalize();
+        placeHunter(h,head.clone().addScaledVector(f,0.75),Math.atan2(-f.x,-f.z));h.plate.visible=false;
+        if(h.killT>KILL_LEN-0.7){redMat.opacity=Math.min(0.9,(h.killT-(KILL_LEN-0.7))*2.5);redBall.visible=true;}
+        if(h.killT>=KILL_LEN){h.killedPlayer=false;killing=Math.max(0,killing-1);respawn();h.state='hunt';savePrevH(h);}
+      }else if(h.killT>=KILL_LEN){h.state='hunt';savePrevH(h);}
+      continue;
+    }
+    if(h.hold>0)h.hold-=dt;
+    else{
+      h.acc+=dt;
+      while(h.acc>=AI_DT){h.acc-=AI_DT;savePrevH(h);
+        hunterThink(h);h.phase+=2*Math.PI*freq(hunterBrain.theta)*AI_DT;
+        ape.step(AI_DT,act(hunterBrain.theta,senses(ape,h.phase,0,_ss,h.prey)));
+        if(ape.pos.y<-45){ape.reset(h.lastOut,ape.yaw);savePrevH(h);}
+        if(!h.lesson&&!h.homeStart){ // the starting room is off limits (unless you spawned it in there): anything that gets in is put back outside
+          if(inStartRoom(ape.pos)){ape.reset(h.lastOut,ape.yaw+Math.PI);h.goalYaw=ape.yaw;h.lastSeenT=0;savePrevH(h);}
+          else if((h.outT-=AI_DT)<=0&&raycast(ape.pos,new THREE.Vector3(0,-1,0),1.3)){h.lastOut.copy(ape.pos);h.outT=0.5;}}
+        const t=h.target;
+        if(t&&h.lastSeenT>=4-1e-6){const tp=t.pos,dy=tp.y-ape.pos.y;
+          if(Math.hypot(tp.x-ape.pos.x,tp.z-ape.pos.z)<1.1&&dy>-1.4&&dy<1.4&&(t.ai?!t.ai.caught:!killing)){hunterCatch(h,t);break;}}
+      }
+    }
+    if(h.state==='kill')continue;
+    // draw between physics steps: Grinner body animation, arms reaching to where its hands really are
+    const tt=h.hold>0?1:h.acc/AI_DT,pv=h.prev,hp=pv.pos.clone().lerp(ape.pos,tt),yaw=pv.yaw+wrapA(ape.yaw-pv.yaw)*tt;
+    const sp=Math.hypot(ape.avg.x,ape.avg.z);
+    if(sp>0.5){play(h,'Run');h.act.Run.timeScale=Math.max(0.3,Math.min(1.6,sp/(RUN_ANIM_SPEED*HSCALE)));}else play(h,'Idle');
+    h.mixer.update(dt);placeHunter(h,hp,yaw);
+    const fl=raycast(hp,new THREE.Vector3(0,-1,0),1.4);if(fl&&h.obj.position.y<fl.point.y)h.obj.position.y=fl.point.y;
+    h.obj.updateMatrixWorld(true);
+    armIK('L',pv.h[0].clone().lerp(ape.hands[0].last,tt),yaw,h.B);armIK('R',pv.h[1].clone().lerp(ape.hands[1].last,tt),yaw,h.B);
+    h.plate.visible=true;h.plate.position.copy(hp);h.plate.position.y+=0.5;
+  }
+}
+// background practice for the Grinner AI's brain: copies chase something that runs away
+const HTR={pop:null,scores:[],speeds:[],i:0,it:null,start:V(),yaw:0,who:0,opts:{},stats:{},got:0};
+function hunterTrainTick(budget){
+  if(!hunters.length||!hunterBrain)return;
+  const t0=performance.now();
+  while(performance.now()-t0<budget){
+    if(!HTR.pop){
+      const h=hunters[HTR.who++%hunters.length];
+      {if(h.state!=='kill'&&raycast(h.ape.pos,new THREE.Vector3(0,-1,0),1.3)){HTR.start.copy(h.ape.pos);HTR.yaw=h.goalYaw;}
+        else if(HTR.start.lengthSq()===0){HTR.start.copy(h.ape.pos);HTR.yaw=h.ape.yaw;}
+        HTR.opts={prey:{gap:3+Math.random()*4,speed:h.lesson?3.0+Math.random()*0.9:2.2+Math.random()*1.6}};}
+      HTR.pop=hunterBrain.sample();HTR.scores=[];HTR.speeds=[];HTR.i=0;HTR.got=0;HTR.it=null;}
+    if(!HTR.it)HTR.it=practice(AIQ,HTR.pop[HTR.i],HTR.start,HTR.yaw,5,1/30,HTR.stats,HTR.opts);
+    const r=HTR.it.next();
+    if(r.done){HTR.scores.push(r.value);HTR.speeds.push(HTR.stats.speed||0);if(HTR.stats.got)HTR.got++;HTR.it=null;HTR.i++;
+      if(HTR.i>=HTR.pop.length){hunterBrain.update(HTR.scores,HTR.speeds);hunterBrain.catchRate=HTR.got/HTR.pop.length;HTR.pop=null;saveHunter();updateHunterPlate();
+        if(OP.open&&(OP.page===0||OP.page===4))drawPanel();}}
+  }
+}
+function resetHunter(){hunterBrain=new Learner();HTR.pop=null;HTR.it=null;try{localStorage.removeItem('gillaHunter1');}catch(e){}updateHunterPlate();}
+
+
+// ---------- learning to look human ----------
+// While you play in VR, how you move your arms is measured (hands relative to your head, swing speed, head height,
+// how often your hands touch something). The AI's practice copies are penalised the further their arm movement
+// is from yours, so over time the AI moves like you. Until you've moved for 20 s it uses typical player values.
+const HUMAN={stats:null,secs:0,f:new Float32Array(STYLE_N),pl:[V(),V()],ph:V(),saveT:5,have:false};
+function loadHuman(){try{const j=JSON.parse(localStorage.getItem('gillaHumanStyle')||'null');HUMAN.stats=new StyleStats(j);HUMAN.secs=j?.secs||0;}catch(e){HUMAN.stats=new StyleStats();HUMAN.secs=0;}}
+function saveHuman(){try{localStorage.setItem('gillaHumanStyle',JSON.stringify({...HUMAN.stats.toJSON(),secs:HUMAN.secs}));}catch(e){}}
+function recordHuman(dt){
+  if(!HUMAN.stats)return;
+  const mv=HUMAN.have?Math.hypot(head.x-HUMAN.ph.x,head.z-HUMAN.ph.z)/Math.max(dt,1e-3):0;
+  if(HUMAN.have&&mv>0.6&&mv<12&&!OP.flying&&!OP.longArms&&!OP.speed&&hand[0].grip&&hand[1].grip){ // only while you're moving yourself around
+    const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(_q1)),fl=raycast(head,new THREE.Vector3(0,-1,0),2);
+    HUMAN.stats.add(styleFeatures(head,Math.atan2(f.x,f.z),hand[0].last,hand[1].last,HUMAN.pl[0],HUMAN.pl[1],dt,fl?fl.distance:2,hand[0].was,hand[1].was,HUMAN.f),dt*30);
+    HUMAN.stats.keep(30*120);HUMAN.secs+=dt; // remembers about your last 2 minutes of moving
+    if((HUMAN.saveT-=dt)<=0){HUMAN.saveT=5;saveHuman();}
+  }
+  HUMAN.ph.copy(head);HUMAN.pl[0].copy(hand[0].last);HUMAN.pl[1].copy(hand[1].last);HUMAN.have=true;
+}
+function humanProfile(){ // your style, blended in from the typical one over your first 20 s of moving
+  const b=Math.min(1,HUMAN.secs/20),D=STYLE_DEFAULT,S=HUMAN.stats,mean=[],std=[];
+  for(let i=0;i<STYLE_N;i++){mean.push(D.mean[i]+(b>0?(S.mean(i)-D.mean[i])*b:0));std.push(D.std[i]+(b>0?(S.std(i)-D.std[i])*b:0));}
+  return {mean,std,weight:3};
+}
+
+// ---------- AI Test Room + lessons ----------
+// One big closed arena far from the map (teleport only). There is no start or finish: the AI roams the whole room
+// (turning, dodging, climbing) and each lesson is judged in timed rounds that follow one after another:
+//   Running / Obstacles: keep up an average speed for the whole round.   Monsters: don't get caught for the whole round.
+// The room changes with the lesson (obstacles rise out of the floor or sink away). Practice copies train from wherever
+// the AI is in the room, so the brain learns that skill. Three rounds passed in a row = learned (saved with the brain).
+const LES={on:0,ai:null,t:0,mon:null,hunter:null,last:'',run:0,dist:0,lastPos:V(),boardT:0};
+const ROOMV={obst:null,obstOn:false,board:null};
+function setObstacles(on){ // collision: obstacles sit in place, or 30 m under the floor
+  ROOMV.obstOn=on;const pa=bvh.geometry.attributes.position,C=ROOMC;
+  for(let v=0;v<C.count;v++)pa.setY(C.first+v,C.origY[v]-(on?0:30));
+  pa.needsUpdate=true;bvh.refit();RNAV=on?RNAVS.o:RNAVS.f;
+}
+function buildTestRoom(){
+  const grp=new THREE.Group(),og=new THREE.Group();
+  const M={wall:new THREE.MeshStandardMaterial({color:0x56616c,roughness:0.95}),ceiling:new THREE.MeshStandardMaterial({color:0x2e343a,roughness:1}),
+    obst:new THREE.MeshStandardMaterial({color:0xe08a2c,roughness:0.75})};
+  for(const b of roomBoxes()){if(b.kind==='floor')continue;
+    const sz=[0,1,2].map(i=>b.max[i]-b.min[i]),m=new THREE.Mesh(new THREE.BoxGeometry(...sz),M[b.kind]);
+    m.position.set((b.min[0]+b.max[0])/2,(b.min[1]+b.max[1])/2,(b.min[2]+b.max[2])/2);(b.kind==='obst'?og:grp).add(m);}
+  og.scale.y=0.001;og.visible=false;grp.add(og);ROOMV.obst=og;
+  // floor with a 1 m grid
+  const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d');g.fillStyle='#3b4249';g.fillRect(0,0,128,128);
+  g.strokeStyle='#59636d';g.lineWidth=4;g.strokeRect(0,0,128,128);
+  const tex=new THREE.CanvasTexture(c);tex.wrapS=tex.wrapT=THREE.RepeatWrapping;tex.colorSpace=THREE.SRGBColorSpace;
+  const fw=ROOM_W+1,fd=ROOM_D+1;tex.repeat.set(fw,fd);tex.anisotropy=4;
+  const fl=new THREE.Mesh(new THREE.PlaneGeometry(fw,fd),new THREE.MeshStandardMaterial({map:tex,roughness:1}));
+  fl.rotation.x=-Math.PI/2;fl.position.set(ROOM_CX,0.002,ROOM_CZ);grp.add(fl);
+  // big board hanging from the ceiling in front of where you arrive
+  const bc=document.createElement('canvas');bc.width=1024;bc.height=400;const bt=new THREE.CanvasTexture(bc);bt.colorSpace=THREE.SRGBColorSpace;
+  const bm=new THREE.Mesh(new THREE.PlaneGeometry(6.4,2.5),new THREE.MeshBasicMaterial({map:bt,transparent:true,side:THREE.DoubleSide}));
+  bm.position.set(ROOM_CX,3.6,ROOM_Z+6);bm.rotation.y=Math.PI;grp.add(bm);ROOMV.board={c:bc,t:bt};
+  // title on the wall behind you
+  const tc=document.createElement('canvas');tc.width=1024;tc.height=160;const tg=tc.getContext('2d');tg.fillStyle='#eef5e6';tg.font='bold 96px system-ui,sans-serif';tg.textAlign='center';tg.textBaseline='middle';tg.fillText('AI TEST ROOM',512,84);
+  const tt=new THREE.CanvasTexture(tc);tt.colorSpace=THREE.SRGBColorSpace;const tm=new THREE.Mesh(new THREE.PlaneGeometry(8,1.25),new THREE.MeshBasicMaterial({map:tt,transparent:true}));
+  tm.position.set(ROOM_CX,3.6,ROOM_Z+0.02);grp.add(tm);
+  scene.add(grp);drawSigns();
+}
+function roomTick(dt){ // obstacles rise out of / sink into the floor
+  const og=ROOMV.obst;if(!og)return;const want=ROOMV.obstOn?1:0.001;
+  if(og.scale.y!==want){og.visible=true;og.scale.y+=Math.sign(want-og.scale.y)*Math.min(Math.abs(want-og.scale.y),dt*1.5);if(og.scale.y<=0.001)og.visible=false;}
+}
+function lessonStats(k){brain.lessons=brain.lessons||{};return brain.lessons[k]||(brain.lessons[k]={runs:0,done:0,streak:0,best:0,passed:false});}
+function roundText(){
+  const k=LES.on,t=Math.min(LES.t,ROUND_SECS[k]);
+  return 'Round '+LES.run+'  ·  '+t.toFixed(0)+' / '+ROUND_SECS[k]+' s  ·  '+(hasMonster(k)?'not caught yet':'avg '+(LES.t>0.5?LES.dist/LES.t:0).toFixed(1)+' m/s (need '+NEED_SPEED[k]+')');
+}
+function drawSigns(){
+  const B=ROOMV.board;if(!B)return;const g=B.c.getContext('2d'),k=LES.on;
+  g.clearRect(0,0,1024,400);g.fillStyle='rgba(18,24,20,0.9)';g.beginPath();g.roundRect(6,6,1012,388,34);g.fill();
+  g.strokeStyle=k?'#b8ffb0':'#55605a';g.lineWidth=8;g.stroke();g.textBaseline='middle';
+  if(k&&brain){const st=lessonStats(k);
+    g.fillStyle='#8fae8a';g.font='bold 40px system-ui,sans-serif';g.fillText('LESSON '+k+(st.passed?'  ✓ LEARNED':''),44,62);
+    g.fillStyle='#eef5e6';g.font='bold 84px system-ui,sans-serif';g.fillText(LESSONS[k],44,138);
+    g.fillStyle='#bfe0ff';g.font='36px system-ui,sans-serif';g.fillText(roundText(),44,218);
+    g.fillText('Passed '+st.done+' of '+st.runs+'  ·  '+(st.passed?st.streak+' in a row':st.streak+' / 3 in a row')+(LES.last?'  ·  last: '+LES.last:''),44,270);
+  }else{g.fillStyle='#eef5e6';g.font='bold 72px system-ui,sans-serif';g.fillText('No lesson',44,110);
+    g.fillStyle='#bfe0ff';g.font='38px system-ui,sans-serif';g.fillText('Pick one on the owner panel\'s Lessons page',44,200);}
+  // the four lessons, ticked when learned
+  for(let i=1;i<=4;i++){const x=44+(i-1)*238,ok=brain?.lessons?.[i]?.passed;
+    g.fillStyle=i===k?'#3d6e48':'#2c3a31';g.beginPath();g.roundRect(x,312,222,58,14);g.fill();
+    g.fillStyle=ok?'#6be07a':'#cfd8c8';g.font='28px system-ui,sans-serif';g.fillText((ok?'✓ ':'')+i+' · '+(i===4?'Mon.+Obst.':LESSONS[i]),x+14,342);}
+  B.t.needsUpdate=true;
+}
+function removeTrainer(){if(!LES.mon)return;const i=mons.indexOf(LES.mon);if(i>=0){scene.remove(LES.mon.obj);LES.mon.mixer.stopAllAction();mons.splice(i,1);}LES.mon=null;}
+function placeAI(ai,away){ // put the AI on a random clear spot (far from `away`)
+  const [x,z]=randomSpot(ROOMV.obstOn,away),yaw=Math.atan2(ROOM_CX-x,ROOM_CZ-z)+(Math.random()-0.5);
+  ai.ape.reset(new THREE.Vector3(x,0.9,z),yaw);ai.goalYaw=yaw;ai.caught=0;ai.acc=0;ai.threat=0;ai.turnT=1;savePrev(ai);LES.lastPos.copy(ai.ape.pos);
+}
+function lessonMonster(k){ // what hunts the AI in this lesson: the Grinner, the Grinner AI, or nothing
+  const aiPos=LES.ai.ape.pos;
+  if(hasMonster(k)&&OP.lesHunter){
+    removeTrainer();
+    let h=LES.hunter&&hunters.includes(LES.hunter)?LES.hunter:null;
+    const [x,z]=randomSpot(ROOMV.obstOn,aiPos);
+    if(!h){h=LES.hunter=makeHunter(new THREE.Vector3(x,0.9,z),0);if(h)h.lesson=true;}
+    else if(!inTestRoom(h.ape.pos)||ROOMV.obstOn&&!clearSpot(h.ape.pos.x,h.ape.pos.z,true,0.3)){h.ape.reset(new THREE.Vector3(x,0.9,z),0);savePrevH(h);}
+    if(h){h.state='hunt';h.killT=0;h.hold=0.8;h.target=null;h.lastSeenT=0;h.lastOut.copy(h.ape.pos);}
+  }else if(hasMonster(k)){
+    if(LES.hunter)removeHunter(LES.hunter);
+    const [x,z]=randomSpot(ROOMV.obstOn,aiPos),n=navFind(new THREE.Vector3(x,0,z),1,3,4,RNAV);
+    if(!LES.mon||!mons.includes(LES.mon)){LES.mon=spawnMonster(n,RNAV);if(LES.mon)LES.mon.trainer=true;}
+    const m=LES.mon;if(m){ // its spot on the new layout's grid
+      const keep=inTestRoom(m.pos)?navFind(m.pos,1,3,4,RNAV):-1,nn=keep>=0&&m.state!=='kill'?keep:n;
+      m.nav=RNAV;m.node=nn;navPos(nn,m.pos,RNAV);m.state='wander';m.path=[];m.pi=0;m.victim=null;m.target=null;m.killT=-1;m.lastSeen=-1;m.hold=0.8;m.repath=0;play(m,'Idle',0);}
+  }else{removeTrainer();if(LES.hunter)removeHunter(LES.hunter);}
+}
+function startLesson(k){if(TAG.on)stopTag();
+  if(!AIQ||!brain||!RNAVS)return false;
+  setObstacles(hasObstacles(k)); // the room changes to fit the lesson
+  if(!ais.length){const [x,z]=randomSpot(hasObstacles(k));makeAI(new THREE.Vector3(x,0.9,z),0);}
+  while(ais.length>1)removeAI(ais[ais.length-1]); // lessons teach one AI
+  LES.on=k;LES.ai=ais[0];LES.run=0;LES.last='';TR.pop=null;TR.it=null;HTR.pop=null;HTR.it=null;
+  const ai=LES.ai;if(ai.caught||!inTestRoom(ai.ape.pos)||ROOMV.obstOn&&!clearSpot(ai.ape.pos.x,ai.ape.pos.z,true,0.3))placeAI(ai,null);
+  lessonMonster(k);newRound();return true;
+}
+function newRound(){LES.run++;LES.t=0;LES.dist=0;LES.lastPos.copy(LES.ai.ape.pos);LES.ai.seen.clear();drawSigns();}
+function lessonEnd(ok,why,speed=0){
+  const st=lessonStats(LES.on);st.runs++;LES.last=why;
+  if(ok){st.done++;st.streak++;if(speed>(st.best||0))st.best=speed;}else st.streak=0;
+  if(ok&&st.streak>=3&&!st.passed){st.passed=true;flash('Lesson '+LES.on+' learned!');}
+  saveBrain();if(OP.open&&OP.page===4)drawPanel();newRound();
+}
+function lessonCaught(){ // caught: the round fails and the AI starts again somewhere far from what caught it
+  const k=LES.on,by=LES.hunter&&hunters.includes(LES.hunter)?LES.hunter.ape.pos:LES.mon?LES.mon.pos:null;
+  lessonEnd(false,'caught after '+LES.t.toFixed(0)+' s');placeAI(LES.ai,by);
+}
+function stopLesson(){removeTrainer();if(LES.hunter)removeHunter(LES.hunter);LES.on=0;LES.ai=null;drawSigns();}
+function lessonTick(dt){
+  roomTick(dt);
+  if(!LES.on)return;const ai=LES.ai,k=LES.on;
+  if(!ais.includes(ai)){stopLesson();return;}
+  if(ai.caught>0)return;
+  const p=ai.ape.pos;if(!inTestRoom(p))placeAI(ai,null);
+  LES.t+=dt;LES.dist+=Math.hypot(p.x-LES.lastPos.x,p.z-LES.lastPos.z);LES.lastPos.copy(p);
+  if(LES.t>=ROUND_SECS[k]){
+    if(hasMonster(k))lessonEnd(true,'survived');
+    else{const v=LES.dist/LES.t;lessonEnd(v>=NEED_SPEED[k],'avg '+v.toFixed(1)+' m/s',v);}
+  }
+  if((LES.boardT-=dt)<=0){LES.boardT=0.5;drawSigns();}
+}
+
+// ---------- owner panel (Y on the left controller) ----------
+const OP={voice:true,humanStyle:true,lesHunter:false,fastLearn:false,page:0,open:false,fly:false,longArms:false,speed:false,hover:null,msg:'',msgT:0,yWas:false,trigWas:false,flying:false};
+const PW=512,PH=440;
+const opC=document.createElement('canvas');opC.width=PW;opC.height=PH;const ox=opC.getContext('2d');
+const opTex=new THREE.CanvasTexture(opC);opTex.colorSpace=THREE.SRGBColorSpace;
+const opMesh=new THREE.Mesh(new THREE.PlaneGeometry(0.32,0.32*PH/PW),new THREE.MeshBasicMaterial({map:opTex,transparent:true,depthTest:false,depthWrite:false}));
+opMesh.renderOrder=998;opMesh.visible=false;dolly.add(opMesh);
+const laserGeo=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,0,0,-1],3));
+const laser=new THREE.Line(laserGeo,new THREE.LineBasicMaterial({color:0xb8ffb0,depthTest:false}));laser.renderOrder=999;laser.visible=false;laser.frustumCulled=false;scene.add(laser);
+const TPS=[['Starting Room',-4,0,61],['Hub / Shop',6,0,36],['Tunnels',30,-4.4,96.5],['Stairwell',-44,-4.4,51],['District',-60,-9.4,150],['Backrooms',20,-18,96.5],['Backrooms Maze',-20,-18,80],['Backrooms House',-20,-17.96,160],['AI Test Room',...ROOM_SPAWN]];
+const PAGES=['Monsters','Player','Teleport','AI','Lessons','Tag'];
+const opBtns=[];
+const btn=(page,id,x,y,w,h,label,tog)=>opBtns.push({page,id,x,y,w,h,label,tog});
+btn(-1,'prev',20,72,84,64,'');btn(-1,'next',408,72,84,64,'');
+btn(0,'spawn',20,156,472,54,'Spawn Grinner');btn(0,'spawnhunt',20,218,472,54,'Spawn Grinner AI (learns to hunt)');
+btn(0,'clear',20,280,230,52,'Clear All Monsters');btn(0,'resethunt',262,280,230,52,'Reset Grinner AI');
+btn(1,'fly',20,160,472,62,'Fly (hold trigger)','fly');btn(1,'long',20,234,472,62,'Long Arms','longArms');btn(1,'speed',20,308,472,62,'Speed Boost','speed');
+TPS.forEach((t,i)=>btn(2,'tp'+i,20+(i%2)*242,156+Math.floor(i/2)*56,230,50,t[0]));
+btn(3,'spawnai',20,154,230,52,'Spawn AI');btn(3,'removeai',262,154,230,52,'Remove AIs');
+btn(3,'fastl',20,214,230,52,'Fast Learning','fastLearn');btn(3,'human',262,214,230,52,'Look Human','humanStyle');
+btn(3,'resetb',20,274,230,50,'Reset Brain');btn(3,'voice',262,274,230,50,'Talk to AI','voice');
+btn(4,'les1',20,150,230,50,'1 · Running');btn(4,'les2',262,150,230,50,'2 · Obstacles');btn(4,'les3',20,206,230,50,'3 · Monsters');btn(4,'les4',262,206,230,50,'4 · Monsters + Obstacles');
+btn(4,'lesstop',20,262,230,48,'Stop Lesson');btn(4,'fastl2',262,262,230,48,'Fast Learning','fastLearn');
+btn(5,'tagstart',20,156,230,56,'Start Tag');btn(5,'tagstop',262,156,230,56,'Stop Tag');btn(5,'tagme',20,222,230,52,'Make Me It');btn(5,'tagai',262,222,230,52,'Make AI It');
+btn(4,'lesmon',20,316,472,46,'Chaser is the Grinner AI','lesHunter');
+const visBtns=()=>opBtns.filter(b=>b.page<0||b.page===OP.page);
+function rr(x,y,w,h,r){ox.beginPath();ox.roundRect(x,y,w,h,r);}
+function drawPanel(){
+  ox.clearRect(0,0,PW,PH);
+  ox.fillStyle='rgba(18,24,20,0.93)';rr(0,0,PW,PH,28);ox.fill();
+  ox.strokeStyle='#59c26a';ox.lineWidth=4;rr(2,2,PW-4,PH-4,26);ox.stroke();
+  ox.textBaseline='middle';ox.fillStyle='#8fae8a';ox.font='bold 24px system-ui,sans-serif';ox.fillText('OWNER PANEL',26,38);
+  if(OP.msg){ox.fillStyle='#ffb070';ox.font='24px system-ui,sans-serif';ox.textAlign='right';ox.fillText(OP.msg,PW-26,38);}
+  ox.textAlign='center';ox.fillStyle='#e8f0d8';ox.font='bold 38px system-ui,sans-serif';ox.fillText(PAGES[OP.page],PW/2,104);
+  ox.fillStyle='#8fae8a';ox.font='20px system-ui,sans-serif';ox.fillText((OP.page+1)+' / '+PAGES.length,PW/2,136);ox.textAlign='left';
+  for(const b of visBtns()){
+    const lk=/^les\d$/.test(b.id)?+b.id[3]:0;
+    ox.fillStyle=OP.hover===b?'#4b6b53':lk&&LES.on===lk?'#3d6e48':'#2c3a31';rr(b.x,b.y,b.w,b.h,14);ox.fill();
+    if(b.page<0){const cx=b.x+b.w/2,cy=b.y+b.h/2,d=b.id==='prev'?-1:1;ox.fillStyle='#eef5e6';ox.beginPath();
+      ox.moveTo(cx+d*14,cy);ox.lineTo(cx-d*10,cy-18);ox.lineTo(cx-d*10,cy+18);ox.closePath();ox.fill();continue;}
+    let label=b.label;if(lk&&brain?.lessons?.[lk]?.passed)label='✓ '+label;if(b.id==='clear')label+=' · '+(mons.length+hunters.length);if(b.id==='removeai')label+=' · '+ais.length;
+    ox.fillStyle='#eef5e6';let fs=b.w<300?26:30;ox.font=fs+'px system-ui,sans-serif';
+    while(fs>16&&ox.measureText(label).width>b.w-30-(b.tog?90:0)){fs--;ox.font=fs+'px system-ui,sans-serif';}
+    ox.fillText(label,b.x+18,b.y+b.h/2+1);
+    if(b.tog){const on=OP[b.tog];ox.fillStyle=on?'#59c26a':'#55605a';rr(b.x+b.w-86,b.y+14,68,b.h-28,(b.h-28)/2);ox.fill();
+      ox.fillStyle='#fff';ox.beginPath();ox.arc(on?b.x+b.w-36:b.x+b.w-68,b.y+b.h/2,(b.h-36)/2,0,7);ox.fill();}
+  }
+  if(OP.page===3&&brain){ox.fillStyle='#bfe0ff';ox.font='22px system-ui,sans-serif';
+    const sp=brain.gen?(brain.speed||0).toFixed(1):'–';
+    ox.font='20px system-ui,sans-serif';ox.fillText('Gen '+brain.gen+(ais.length?' · learning':' · paused')+' · '+voiceStatus(),26,352);
+    ox.fillText(OP.humanStyle?'Looks human '+Math.round((brain.human||0)*100)+'%  ·  '+(HUMAN.secs>=20?'copying your moves':'move to teach it: '+Math.round(HUMAN.secs)+'/20 s'):'Look Human is off',26,412);ox.fillText('Speed '+sp+' m/s (best '+(brain.gen?(brain.bestSpeed||0).toFixed(1):'–')+') · Climb '+(brain.climb||0).toFixed(1)+' m (best '+(brain.bestClimb||0).toFixed(1)+')',26,382);}
+  if(OP.page===4&&brain){ox.fillStyle='#bfe0ff';ox.font='20px system-ui,sans-serif';
+    if(LES.on){const st=lessonStats(LES.on);ox.fillText('Lesson '+LES.on+' · round '+LES.run+' · '+(st.passed?'learned · '+st.streak+' in a row':st.streak+'/3 in a row')+' · gen '+brain.gen,26,386);
+      ox.fillText(LES.last?'Last round: '+LES.last:'Watch it in the AI Test Room (Teleport)',26,414);}
+    else{ox.fillText('Pick a lesson. Pass 3 rounds in a row = learned.',26,386);ox.fillText('Watch it in the AI Test Room (Teleport page)',26,414);}}
+  if(OP.page===5){ox.fillStyle='#ffd0b0';ox.font='22px system-ui,sans-serif';
+    if(TAG.on){ox.fillText('It: '+(TAG.it==='me'?'You':'the AI')+' for '+mmss(TAG.itT)+'  ·  AIs playing: '+ais.length,26,316);ox.fillText('Your tags '+TAG.meTags+'  ·  AI tags '+TAG.aiTags,26,348);}
+    else ox.fillText('Play tag against your AIs (spawns one if needed).',26,316);
+    ox.fillStyle='#bfe0ff';ox.font='19px system-ui,sans-serif';ox.fillText('Tag = touch it with a hand. The It is red.',26,384);ox.fillText('New It waits 2.5 s. Or just ask the AI to play.',26,412);}
+  if(OP.page===0&&hunterBrain){ox.fillStyle='#ffc0b0';ox.font='21px system-ui,sans-serif';
+    ox.fillText('Grinner AI · gen '+hunterBrain.gen+(hunters.length?'  ·  learning':'  ·  paused (none spawned)'),26,372);
+    ox.fillText('Practice catches '+Math.round((hunterBrain.catchRate||0)*100)+'%  ·  real kills '+(hunterBrain.kills||0),26,404);}
+  opTex.needsUpdate=true;
+}
+function flash(t){OP.msg=t;OP.msgT=2;drawPanel();}
+function openPanel(){
+  OP.open=true;readHead();
+  const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));f.y=0;
+  if(f.lengthSq()<1e-6)f.set(0,0,-1);f.normalize();
+  const wp=head.clone().addScaledVector(f,0.55);wp.y-=0.12;
+  opMesh.position.copy(dolly.worldToLocal(wp.clone()));opMesh.visible=true;opMesh.updateMatrixWorld(true);
+  opMesh.lookAt(head);drawPanel();
+}
+function closePanel(){OP.open=false;opMesh.visible=false;laser.visible=false;OP.hover=null;}
+function setLongArms(on){
+  OP.longArms=on;const s=on?1.6:1;
+  for(const side of ['L','R']){AB['upperarm_'+side]?.scale.setScalar(s);AB['hand_'+side]?.scale.setScalar(1/s);}
+  initValues();
+}
+function setSpeed(on){OP.speed=on;P.maxJumpSpeed=on?9.5:6.5;P.jumpMultiplier=on?1.45:1.1;}
+function teleport(x,y,z){readHead();dolly.position.add(new THREE.Vector3(x,y+0.9,z).sub(head));dolly.updateMatrixWorld(true);rig.vel.set(0,0,0);initValues();}
+function pressBtn(b){
+  const h=hand[1];try{h.src?.gamepad?.hapticActuators?.[0]?.pulse(0.5,40);}catch(e){}
+  if(b.id==='prev'||b.id==='next'){OP.page=(OP.page+(b.id==='next'?1:-1)+PAGES.length)%PAGES.length;OP.hover=null;}
+  else if(b.id==='spawn'){
+    if(!NAV){flash('Still loading');return;}
+    readHead();const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));f.y=0;f.normalize();
+    const sr=inStartRoom(head),G=sr?SNAV:inTestRoom(head)?RNAV:NAV;let n=navFind(head.clone().addScaledVector(f,4),1,4,sr?3:8,G);if(n<0)n=navFind(head,1,4,sr?10:30,G);
+    if(n<0)flash('No floor nearby');else{spawnMonster(n,G);flash(sr?'Grinner spawned in the starting room':'Grinner spawned');}
+  }else if(b.id==='clear'){clearMonsters();for(const h of [...hunters])removeHunter(h);killing=0;flash('Cleared');}
+  else if(b.id==='spawnhunt'){flash(spawnHunter()||'Still loading');}
+  else if(b.id==='resethunt'){resetHunter();flash('New Grinner AI brain');}
+  else if(b.id==='lesmon'){OP.lesHunter=!OP.lesHunter;if(LES.on&&hasMonster(LES.on))startLesson(LES.on);}
+  else if(b.id==='spawnai'){flash(spawnAI()?'AI spawned':'Still loading');}
+  else if(b.id==='removeai'){removeAIs();flash('Removed');}
+  else if(b.id==='fastl'||b.id==='fastl2'){OP.fastLearn=!OP.fastLearn;}
+  else if(b.id==='human'){OP.humanStyle=!OP.humanStyle;TR.style=null;}
+  else if(/^les\d$/.test(b.id)){const k=+b.id[3];flash(startLesson(k)?'Lesson '+k+' started':'Still loading');}
+  else if(b.id==='lesstop'){stopLesson();flash('Lesson stopped');}
+  else if(b.id==='voice'){OP.voice=!OP.voice;if(!OP.voice)voiceStop();else startBrain();flash(OP.voice?'Hold a grip to talk':'Talking off');}
+  else if(b.id==='tagstart')flash(startTag());
+  else if(b.id==='tagstop')flash(stopTag());
+  else if(b.id==='tagme'){if(!TAG.on)startTag();if(TAG.on)setIt('me',null);flash("You're it");}
+  else if(b.id==='tagai'){if(!TAG.on)startTag();if(TAG.on&&ais.length)setIt(ais[0],null);flash('AI is it');}
+  else if(b.id==='resetb'){resetBrain();flash('New brain');}
+  else if(b.id==='fly'){OP.fly=!OP.fly;}
+  else if(b.id==='long')setLongArms(!OP.longArms);
+  else if(b.id==='speed')setSpeed(!OP.speed);
+  else if(b.id.startsWith('tp')){const t=TPS[+b.id.slice(2)];teleport(t[1],t[2],t[3]);
+    if(t[0]==='AI Test Room'){const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));turn(-Math.atan2(f.x,f.z)*180/Math.PI);} // face the lanes
+    closePanel();return;}
+  drawPanel();
+}
+const _opRay=new THREE.Raycaster();
+function updateOwner(dt){
+  const L=hand[0].src?.gamepad,R=hand[1].src?.gamepad;
+  const y=!!L?.buttons[5]?.pressed;if(y&&!OP.yWas){OP.open?closePanel():openPanel();}OP.yWas=y;
+  if(OP.msgT>0){OP.msgT-=dt;if(OP.msgT<=0){OP.msg='';if(OP.open)drawPanel();}}
+  const trig=!!R?.buttons[0]?.pressed;
+  if(OP.open&&hand[1].grip){
+    const g=hand[1].grip;g.updateMatrixWorld(true);
+    const o=g.getWorldPosition(V()),d=new THREE.Vector3(0,-0.5,-1).normalize().applyQuaternion(g.getWorldQuaternion(new THREE.Quaternion()));
+    _opRay.set(o,d);const hit=_opRay.intersectObject(opMesh,false)[0];let hb=null,len=2;
+    if(hit){len=hit.distance;const px=hit.uv.x*PW,py=(1-hit.uv.y)*PH;hb=visBtns().find(b=>px>=b.x&&px<=b.x+b.w&&py>=b.y&&py<=b.y+b.h)||null;}
+    if(hb!==OP.hover){OP.hover=hb;drawPanel();if(hb)try{hand[1].src?.gamepad?.hapticActuators?.[0]?.pulse(0.15,15);}catch(e){}}
+    const a=laserGeo.attributes.position;const e=o.clone().addScaledVector(d,len);a.setXYZ(0,o.x,o.y,o.z);a.setXYZ(1,e.x,e.y,e.z);a.needsUpdate=true;laser.visible=true;
+    if(trig&&!OP.trigWas&&hb)pressBtn(hb);
+  }
+  OP.trigWas=trig;
+  // fly: hold a trigger to fly where that hand points
+  const wasFlying=OP.flying;OP.flying=false;
+  if(OP.fly){const dir=V();
+    hand.forEach((h,i)=>{const gp=h.src?.gamepad;if(!gp||!h.grip||!gp.buttons[0]?.pressed||(OP.open&&i===1))return;
+      dir.add(new THREE.Vector3(0,0,-1).applyQuaternion(h.grip.getWorldQuaternion(new THREE.Quaternion())));});
+    if(dir.lengthSq()>1e-4){OP.flying=true;dir.normalize().multiplyScalar(OP.speed?14:9);rig.vel.lerp(dir,Math.min(1,dt*5));}}
+  if(wasFlying&&!OP.flying)rig.vel.multiplyScalar(0.5);
+}
+
+// ---------- talking to the AI: hold a grip, speak, let go. The AI answers, and does what you asked if you asked it to do something ----------
+const VOICE={on:false,partial:'',said:'',reply:'',t:0,thinking:false};
+const TALK={hist:[],heard:[],held:new Set(),ending:false,target:null};
+const CW=768,CH=250;
+const capC=document.createElement('canvas');capC.width=CW;capC.height=CH;const capX=capC.getContext('2d');
+const capTex=new THREE.CanvasTexture(capC);capTex.colorSpace=THREE.SRGBColorSpace;
+const capMesh=new THREE.Mesh(new THREE.PlaneGeometry(0.56,0.56*CH/CW),new THREE.MeshBasicMaterial({map:capTex,transparent:true,depthTest:false,depthWrite:false}));
+capMesh.position.set(0,-0.3,-1.05);capMesh.renderOrder=1000;capMesh.visible=false;capMesh.frustumCulled=false;camera.add(capMesh);
+function wrapLines(g,t,w,max){const words=t.split(/\s+/),L=[];let cur='';for(const x of words){const n=cur?cur+' '+x:x;if(g.measureText(n).width>w&&cur){L.push(cur);cur=x;}else cur=n;}if(cur)L.push(cur);
+  if(L.length>max){L.length=max;L[max-1]=L[max-1].replace(/\s*\S*$/,'')+'…';}return L;}
+function showCap(){
+  const g=capX;g.clearRect(0,0,CW,CH);
+  const said=VOICE.partial||VOICE.said,reply=VOICE.thinking?'…':VOICE.reply;
+  if(!said&&!reply&&!VOICE.on){capMesh.visible=false;capTex.needsUpdate=true;return;}
+  g.font='30px system-ui,sans-serif';const sl=said?wrapLines(g,'You: '+said,650,2):[VOICE.on?'Listening…':''];
+  g.font='bold 30px system-ui,sans-serif';const rl=reply?wrapLines(g,'AI: '+reply,650,4):[];
+  const h=24+sl.length*38+(rl.length?12+rl.length*38:0);
+  g.fillStyle='rgba(10,18,14,0.84)';g.beginPath();g.roundRect(4,4,CW-8,h,28);g.fill();
+  g.fillStyle=VOICE.on?'#ff5a5a':'#6b7570';g.beginPath();g.arc(44,4+12+19,13,0,7);g.fill(); // mic light
+  g.textBaseline='middle';g.textAlign='left';let y=4+12+19;
+  g.font='30px system-ui,sans-serif';g.fillStyle=VOICE.partial||!said?'#c8d2cc':'#ffffff';for(const l of sl){g.fillText(l,76,y);y+=38;}
+  y+=12;g.font='bold 30px system-ui,sans-serif';g.fillStyle='#8fe39b';for(const l of rl){g.fillText(l,76,y);y+=38;}
+  capTex.needsUpdate=true;capMesh.visible=true;
+}
+function voiceTick(dt){if(VOICE.t>0&&!VOICE.on&&!VOICE.thinking){VOICE.t-=dt;if(VOICE.t<=0){VOICE.said='';VOICE.reply='';showCap();}}}
+// ---------- your voice: the mic records while you hold a grip, then Whisper (on the headset) turns it into words ----------
+const MIC={stream:null,ctx:null,node:null,chunks:[],rec:false,asked:false,denied:false,err:''};
+async function askMic(){ // asked on the flat screen before VR, where the browser can show its question
+  if(MIC.asked)return;MIC.asked=true;
+  try{MIC.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});}
+  catch(e){MIC.denied=true;MIC.err=String(e?.name||e);}
+  if(OP.open)drawPanel();
+}
+function micGraph(){ // set up the recorder (needs a press first, to start audio)
+  if(MIC.ctx||!MIC.stream)return;
+  try{MIC.ctx=new AudioContext({sampleRate:16000});}catch(e){MIC.ctx=new AudioContext();}
+  const src=MIC.ctx.createMediaStreamSource(MIC.stream);MIC.node=MIC.ctx.createScriptProcessor(4096,1,1);
+  MIC.node.onaudioprocess=e=>{if(MIC.rec)MIC.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));};
+  const mute=MIC.ctx.createGain();mute.gain.value=0;src.connect(MIC.node);MIC.node.connect(mute);mute.connect(MIC.ctx.destination);
+}
+function micAudio(){ // everything recorded, as 16 kHz samples for Whisper
+  const n=MIC.chunks.reduce((a,c)=>a+c.length,0),all=new Float32Array(n);let o=0;for(const c of MIC.chunks){all.set(c,o);o+=c.length;}MIC.chunks=[];
+  const sr=MIC.ctx.sampleRate;if(sr===16000)return all;
+  const m=Math.floor(n*16000/sr),out=new Float32Array(m);for(let i=0;i<m;i++)out[i]=all[Math.min(n-1,Math.floor(i*sr/16000))];return out;
+}
+function talkDown(e){
+  if(!OP.voice)return;TALK.held.add(e?.inputSource||'k');if(TALK.held.size>1||MIC.rec)return;
+  if(!MIC.stream){VOICE.said='';VOICE.reply=MIC.denied?'(The mic is blocked. Allow it in the browser settings for this site.)':'(No mic yet.)';VOICE.t=4;showCap();askMic();return;}
+  micGraph();MIC.ctx.resume?.();MIC.chunks=[];MIC.rec=true;VOICE.on=true;VOICE.partial='';VOICE.said='';VOICE.reply='';VOICE.thinking=false;shutUp();showCap();
+}
+async function talkUp(e){
+  TALK.held.delete(e?.inputSource||'k');if(TALK.held.size||!MIC.rec)return;
+  MIC.rec=false;VOICE.on=false;const audio=micAudio();
+  if(audio.length<16000*0.35){VOICE.said='';showCap();return;} // just a tap
+  if(!BRAIN.small){VOICE.reply='(My ears are still loading'+brainPct()+'. Try again soon!)';VOICE.t=4;showCap();return;}
+  VOICE.thinking=true;VOICE.said='…';showCap();
+  const r=await brainAsk({type:'hear',audio},[audio.buffer]);
+  const text=(r.text||'').replace(/\[[^\]]*\]|\([^)]*\)/g,'').trim(); // Whisper writes [BLANK_AUDIO] or (wind) for no words
+  if(!text||/^[.\s]*$/.test(text)){VOICE.thinking=false;VOICE.said='';VOICE.reply="(I didn't hear any words.)";VOICE.t=3;showCap();return;}
+  talkToAI(text);
+}
+function voiceStop(){TALK.held.clear();MIC.rec=false;shutUp();VOICE.on=false;VOICE.thinking=false;}
+function voiceStatus(){return !OP.voice?'talk off':MIC.denied?'mic blocked':VOICE.on?'listening…':VOICE.thinking?'thinking…':brainStatus()||'hold grip to talk';}
+function lookYaw(){const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));return Math.atan2(f.x,f.z);}
+function placeName(p){let best='somewhere',bd=1e9;for(const t of TPS){const d=Math.hypot(p.x-t[1],p.y-t[2],p.z-t[3]);if(d<bd){bd=d;best=t[0];}}return inStartRoom(p)?'in the Starting Room':inTestRoom(p)?'in the AI Test Room':'near the '+best;}
+const dirE=['left','right','forward','back'];
+function talkAct(name,a){
+  const doBtn=id=>{OP.msg='';pressBtn({id});return OP.msg||'done';};
+  const me=TALK.target,who=a?.everyone?ais:me?[me]:[];readHead();
+  const needBody=['come_to_player','follow_player','stay','explore','run_away','go_where_pointing','go_direction','turn_around','climb_wall','jump'];
+  if(needBody.includes(name)&&!who.length)return 'failed: you have no body yet; spawn_ai first';
+  if(needBody.includes(name)&&TAG.on&&name!=='jump')return 'failed: a tag game is running and controls where you go; stop_tag first';
+  const order=(mode,t,extra)=>{for(const x of who){x.cmd=mode?{mode,t,...extra}:null;x.cmdTurn=0;}};
+  switch(name){
+    case 'come_to_player':order('come',30);return 'coming';
+    case 'follow_player':order('follow',1e9);return 'following';
+    case 'stay':order('stay',1e9);return 'staying';
+    case 'explore':order(null);for(const x of who)x.turnT=0;return 'exploring';
+    case 'run_away':order('away',8);return 'running away';
+    case 'go_where_pointing':{const g=hand[1].grip||hand[0].grip;if(!g)return 'failed: no controller';g.updateMatrixWorld(true);
+      const o=g.getWorldPosition(V()),d=new THREE.Vector3(0,-0.5,-1).normalize().applyQuaternion(g.getWorldQuaternion(new THREE.Quaternion()));
+      const hit=raycast(o,d,60);if(!hit)return 'failed: the player is not pointing at anything';order('goto',30,{to:hit.point.clone()});return 'going to the spot, '+hit.distance.toFixed(0)+' m from the player';}
+    case 'go_direction':{const k=dirE.indexOf(a?.direction);if(k<0)return 'failed: bad direction';const y=lookYaw()+[Math.PI/2,-Math.PI/2,0,Math.PI][k];
+      for(const x of who){x.cmd=null;x.goalYaw=wrapA(y);x.turnT=5;x.climbT=0;x.detour=3;}return 'heading '+a.direction;}
+    case 'turn_around':for(const x of who){x.cmd=null;x.goalYaw=wrapA(x.ape.yaw+Math.PI);x.turnT=4;x.detour=3;}return 'turned';
+    case 'climb_wall':{let n=0;for(const x of who){x.cmd=null;const w=nearestWallYaw(AIQ,x.ape.pos,8);if(w!==null){x.goalYaw=w;n++;}x.climbT=6;x.turnT=6;x.detour=6;}return n?'climbing':'trying, but no wall is close';}
+    case 'jump':{let n=0;for(const x of who)if(raycast(x.ape.pos,new THREE.Vector3(0,-1,0),1.3)){x.ape.vel.y=Math.max(x.ape.vel.y,5);x.ape.vel.addScaledVector(x.ape.fwd(V()),2);n++;}return n?'jumped':'failed: not on the ground';}
+    case 'start_tag':{const r=startTag();if(TAG.on&&a?.it==='player')setIt('me',null);else if(TAG.on&&a?.it==='ai'&&ais.length)setIt(me||ais[0],null);return r+(TAG.on?(TAG.it==='me'?', the player is it':', an AI is it'):'');}
+    case 'stop_tag':return stopTag();
+    case 'start_lesson':{const k=+a?.lesson;if(!(k>=1&&k<=4))return 'failed: lesson must be 1-4';return doBtn('les'+k)+' (the player can watch in the AI Test Room)';}
+    case 'stop_lesson':return doBtn('lesstop');
+    case 'spawn_ai':return doBtn('spawnai');
+    case 'remove_ais':return doBtn('removeai');
+    case 'spawn_grinner':return doBtn('spawn');
+    case 'spawn_grinner_ai':return doBtn('spawnhunt');
+    case 'clear_monsters':return doBtn('clear');
+    case 'freeze_monsters':for(const x of mons)x.hold=10;for(const h of hunters)h.hold=10;return 'frozen: '+(mons.length+hunters.length);
+    case 'unfreeze_monsters':for(const x of mons)x.hold=0;for(const h of hunters)h.hold=0;return 'unfrozen';
+    case 'teleport_player':{const t=TPS.find(t=>t[0]===a?.place);if(!t)return 'failed: unknown place';teleport(t[1],t[2],t[3]);return 'teleported to '+t[0];}
+    case 'set_player_power':{const on=!!a?.on;if(a?.power==='fly')OP.fly=on;else if(a?.power==='long_arms')setLongArms(on);else if(a?.power==='speed_boost')setSpeed(on);else return 'failed: unknown power';if(OP.open)drawPanel();return a.power+(on?' on':' off');}
+  }
+  return 'failed: unknown tool';
+}
+function nearestAI(){readHead();let b=null,bd=1e9;for(const a of ais){const d=a.ape.pos.distanceTo(head);if(d<bd){bd=d;b=a;}}return b;}
+// ---------- the AI's brain for talking (all on the headset: see ai/brain-worker.js) ----------
+const BRAIN={w:null,P:null,state:'off',stage:'',got:0,total:1,small:false,big:false,gpu:false,name:'',id:0,wait:new Map(),parts:new Map(),err:''};
+function startBrain(){
+  if(BRAIN.w||!OP.voice)return;
+  try{BRAIN.w=new Worker(new URL('./ai/brain-worker.js',location.href),{type:'module'});}catch(e){BRAIN.state='error';BRAIN.err=String(e.message||e);return;}
+  BRAIN.state='downloading';
+  BRAIN.w.onmessage=e=>{const m=e.data;
+    if(m.type==='progress'){BRAIN.stage=m.stage;BRAIN.got=m.got;BRAIN.total=m.total;}
+    else if(m.type==='device'){BRAIN.gpu=m.gpu;BRAIN.threads=m.threads;}
+    else if(m.type==='ready'&&m.part==='small'){import('./ai/prompt.js').then(P=>{BRAIN.P=P;BRAIN.w.postMessage({type:'examples',groups:P.examples()});});}
+    else if(m.type==='examples-ready'){BRAIN.small=true;}
+    else if(m.type==='ready'&&m.part==='big'){BRAIN.big=true;BRAIN.name=m.name;BRAIN.state='ready';}
+    else if(m.type==='error'&&m.id==null){BRAIN.state='error';BRAIN.err=m.text;}
+    if(m.type==='part'){BRAIN.parts.get(m.id)?.(m.text);return;}
+    if(m.id!=null&&BRAIN.wait.has(m.id)){BRAIN.wait.get(m.id)(m);BRAIN.wait.delete(m.id);}
+    if(OP.open&&OP.page===3)drawPanel();};
+  BRAIN.w.onerror=e=>{BRAIN.state='error';BRAIN.err=e.message||'could not start';};
+  BRAIN.w.postMessage({type:'load'});
+}
+function brainAsk(msg,transfer,onPart){return new Promise(res=>{const id=++BRAIN.id;BRAIN.wait.set(id,m=>{BRAIN.parts.delete(id);res(m);});if(onPart)BRAIN.parts.set(id,onPart);BRAIN.w.postMessage({...msg,id},transfer||[]);});}
+function brainPct(){return BRAIN.state==='downloading'?': '+Math.round(100*BRAIN.got/Math.max(1,BRAIN.total))+'%':'';}
+function brainStatus(){return BRAIN.state==='error'?'brain failed':BRAIN.big?'':(!BRAIN.small?'ears':'talking brain')+' loading'+brainPct();}
+// the AI's voice: the headset's own speech voice
+function say(text){try{const s=window.speechSynthesis;if(!s)return;s.cancel();const u=new SpeechSynthesisUtterance(text);u.pitch=1.25;u.rate=1.08;u.lang='en-US';
+  const v=s.getVoices().find(v=>/en[-_]US/i.test(v.lang)&&/male|david|guy|daniel|alex/i.test(v.name))||s.getVoices().find(v=>/^en/i.test(v.lang));if(v)u.voice=v;s.speak(u);}catch(e){}}
+function sayMore(text){try{const s=window.speechSynthesis;if(!s||!text)return;const u=new SpeechSynthesisUtterance(text);u.pitch=1.25;u.rate=1.08;u.lang='en-US';
+  const v=s.getVoices().find(v=>/en[-_]US/i.test(v.lang)&&/male|david|guy|daniel|alex/i.test(v.name))||s.getVoices().find(v=>/^en/i.test(v.lang));if(v)u.voice=v;s.speak(u);}catch(e){}}
+function shutUp(){try{window.speechSynthesis?.cancel();}catch(e){}}
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+const LINES={come:['On my way, buddy!','Coming!','Here I come!'],follow:["Right behind you!","Lead the way!","I'll follow you anywhere!"],stay:["Okay, I'll stay right here.","Freezing!","Not moving an inch."],
+  explore:["Yay, exploring time!","Off I go!","See you around!"],run_away:["Fine, I'm going!","Running away!","Catch you later!"],go_there:["Heading over there!","On it!","Going where you pointed!"],
+  go_dir:["This way? Okay!","Going!"],turn_around:["Turning around!","Spinning!"],climb:["Watch me climb!","Up the wall I go!"],jump:["Boing!","Wheee!","Jump!"],
+  play_tag:["Tag time! Let's go!","Ooh, I love tag!"],stop_tag:["Good game!","Okay, no more tag."],lesson:["Lesson time, I'm ready!","Time to learn!"],stop_lesson:["Phew, class over!","No more lessons!"],
+  spawn_ai:["A new friend!","Look, another gorilla!"],remove_ais:["Bye bye!","Poof!"],spawn_grinner:["Uh oh, a Grinner!","Yikes, here it comes!"],clear_monsters:["Bye, monsters!","Phew, they're gone!"],
+  freeze_monsters:["Ha, frozen!","Freeze, monsters!"],unfreeze_monsters:["Uh oh, they can move again!"],power:["Done!","There you go!","Power up!"],teleport:["Zoom! There you go!","Whoosh!"],
+  nobody:["Spawn me first, I don't have a body yet!","I need a body first! Ask me to spawn an AI."],tagbusy:["I'm busy playing tag right now!"],failed:["Hmm, I couldn't do that.","Oops, that didn't work."],
+  chat:["Hehe, you're funny!","I just love swinging around!","Ooh, bananas sound good right now.","I'm learning more every day!","You're my favorite player!"]};
+const PLACE={teleport_starting_room:'Starting Room',teleport_hub:'Hub / Shop',teleport_tunnels:'Tunnels',teleport_stairwell:'Stairwell',teleport_district:'District',teleport_backrooms:'Backrooms',teleport_backrooms_maze:'Backrooms Maze',teleport_backrooms_house:'Backrooms House',teleport_test_room:'AI Test Room'};
+// do what the brain understood; returns what to say
+function doIntent(k,text){
+  const everyone=/\b(everyone|everybody|all of you|you all|y'?all|all the ais|both of you)\b/i.test(text),t=s=>talkAct(s.n,{...s.a,everyone});
+  let r,line;const lk=k.match(/^lesson_(\d)$/);
+  if(['come','follow','stay','explore','run_away','go_there','turn_around','climb','jump'].includes(k)){
+    r=t({n:{come:'come_to_player',follow:'follow_player',stay:'stay',explore:'explore',run_away:'run_away',go_there:'go_where_pointing',turn_around:'turn_around',climb:'climb_wall',jump:'jump'}[k]});line=pick(LINES[k]);}
+  else if(/^go_(left|right|forward|back)$/.test(k)){r=t({n:'go_direction',a:{direction:k.slice(3)}});line=pick(LINES.go_dir);}
+  else if(k==='play_tag'){const it=/\b(you'?re|you are|your) it\b/i.test(text)?'ai':/\b(i'?m|i am) it\b/i.test(text)?'player':'random';r=t({n:'start_tag',a:{it}});line=TAG.on?(TAG.it==='me'?"You're it! Bet you can't catch me!":"I'm it! Ready or not, here I come!"):pick(LINES.failed);}
+  else if(lk){r=t({n:'start_lesson',a:{lesson:+lk[1]}});line=pick(LINES.lesson);}
+  else if(k.startsWith('teleport_')){r=t({n:'teleport_player',a:{place:PLACE[k]}});line=pick(LINES.teleport);}
+  else if(/^(fly|long_arms|speed)_(on|off)$/.test(k)){const m=k.match(/^(.*)_(on|off)$/);r=t({n:'set_player_power',a:{power:m[1]==='speed'?'speed_boost':m[1],on:m[2]==='on'}});line=pick(LINES.power);}
+  else{r=t({n:{stop_tag:'stop_tag',stop_lesson:'stop_lesson',spawn_ai:'spawn_ai',remove_ais:'remove_ais',spawn_grinner:'spawn_grinner',spawn_grinner_ai:'spawn_grinner_ai',clear_monsters:'clear_monsters',freeze_monsters:'freeze_monsters',unfreeze_monsters:'unfreeze_monsters'}[k]||'?'});
+    line=pick(LINES[k]||LINES[k==='spawn_grinner_ai'?'spawn_grinner':'failed']);}
+  r=String(r||'');const failed=/no body yet|tag game is running|^failed|still loading|no floor/i.test(r);
+  if(/no body yet/.test(r))line=pick(LINES.nobody);else if(/tag game is running/.test(r))line=pick(LINES.tagbusy);else if(/^failed|still loading|no floor/i.test(r))line=pick(LINES.failed)+' ('+r.replace(/^failed:\s*/,'')+')';
+  return {line,failed};
+}
+function chatFacts(){
+  readHead();const a=TALK.target,f={gen:brain?brain.gen:0,speed:(brain?.speed||0).toFixed(1),best:(brain?.bestSpeed||0).toFixed(1),climb:(brain?.bestClimb||0).toFixed(1),human:Math.round((brain?.human||0)*100),
+    lessons:[1,2,3,4].filter(k=>brain?.lessons?.[k]?.passed).map(k=>['','running','obstacles','monsters','monsters with obstacles'][k]).join(', ')||'none yet',dist:'?',where:'nowhere yet, spawn me first'};
+  if(a){f.dist=Math.hypot(a.ape.pos.x-head.x,a.ape.pos.z-head.z).toFixed(0);f.where=placeName(a.ape.pos);}
+  return f;
+}
+function factLine(f){return 'generation '+f.gen+', best speed '+f.best+' m/s, best climb '+f.climb+' m, moves '+f.human+'% like the player, lessons passed: '+f.lessons+'; '+(TALK.target?'you are '+f.where+', '+f.dist+' m from the player':'you have no body in the game yet (the player can ask to spawn you)')+(TAG.on?'; you are playing tag and '+(TAG.it==='me'?'the player is it':'you are it'):'')+'.';}
+// what you said -> understand it -> maybe do something -> answer out loud
+async function talkToAI(text){
+  VOICE.said=text;VOICE.reply='';VOICE.thinking=true;VOICE.t=1;showCap();shutUp();
+  if(!BRAIN.small){VOICE.thinking=false;VOICE.reply='(My brain is still loading'+brainPct()+'. Try again soon!)';VOICE.t=5;showCap();return;}
+  TALK.target=nearestAI();const P=BRAIN.P,f=chatFacts();
+  const c=await brainAsk({type:'classify',text});const top=c.top||[];const u=P.understand(top,f);
+  const live=()=>VOICE.said===text; // false once you start talking again
+  const show=(r,t)=>{if(!live())return;VOICE.thinking=false;VOICE.reply=r;VOICE.t=t||4+r.length/14;showCap();if(OP.open)drawPanel();};
+  let did=null;
+  if(u.action){did=doIntent(u.action,text);show(did.line);say(did.line); // clearly asked for something: do it and say so straight away
+    TALK.hist.push({role:'user',content:text},{role:'assistant',content:did.line});if(TALK.hist.length>12)TALK.hist.splice(0,TALK.hist.length-12);return;}
+  if(!BRAIN.big){show(u.say);say(u.say);return;} // the talking brain isn't loaded yet
+  // talk with the brain; it may still decide you asked for one of the likely actions
+  const maybe=top.filter(t=>t[0] in P.INTENTS).slice(0,4).map(t=>t[0]);
+  let raw='',spoken=0;
+  const flush=end=>{const say1=P.splitReply(raw).say;let k=spoken;const re=/[.!?](\s|$)/g;re.lastIndex=spoken;let m;while((m=re.exec(say1)))k=m.index+1;if(end)k=say1.length;
+    if(k>spoken&&live()){sayMore(say1.slice(spoken,k).trim());spoken=k;}};
+  const r=await brainAsk({type:'chat',messages:P.talkMessages(TALK.hist.slice(-6),text,factLine(f),maybe)},null,t=>{raw+=t;if(!live())return;const sp=P.splitReply(raw);VOICE.thinking=false;VOICE.reply=sp.say;VOICE.t=8;showCap();flush(false);});
+  if(!live())return;
+  let reply=r.type==='said'?P.splitReply(r.text).say:'Huh? My brain went fuzzy for a second.';
+  const sp=r.type==='said'?P.splitReply(r.text):{};
+  if(sp.label){ // the talking brain thinks you asked for something: work out which action
+    let k=maybe.find(m=>m===sp.label.trim().toLowerCase().replace(/\s+/g,'_'))||null;
+    if(!k){const c2=await brainAsk({type:'classify',text:sp.label.replace(/_/g,' ')});const w2=(c2.top||[]).find(t=>t[0] in P.INTENTS);if(w2&&w2[1]>=0.55)k=w2[0];}
+    if(k){did=doIntent(k,text);if(did.failed){reply=did.line;shutUp();spoken=0;raw=reply;}}}
+  raw=raw||reply;flush(true);if(!spoken)say(reply);
+  TALK.hist.push({role:'user',content:text},{role:'assistant',content:reply||'...'});if(TALK.hist.length>12)TALK.hist.splice(0,TALK.hist.length-12);
+  show(reply);
+}
+// steering for a spoken order; true when the order decided where to go this step
+function steerCmd(ai,threat){
+  const C=ai.cmd,ape=ai.ape;ai.rest=false;if(!C)return false;
+  if(C.mode==='away'){if((C.t-=AI_DT)<=0)ai.cmd=null;return false;} // handled as a threat
+  if(C.mode==='stay'){ai.rest=true;return true;}
+  if(threat&&threat.pos!==head&&C.mode!=='chase')return false; // a monster first: run
+  if(C.mode==='wait'){ai.rest=true;const y=Math.atan2(head.x-ape.pos.x,head.z-ape.pos.z),dy=wrapA(y-ape.yaw);ape.yaw+=Math.max(-2*AI_DT,Math.min(2*AI_DT,dy));if((C.t-=AI_DT)<=0)ai.cmd=null;return true;}
+  if((C.t-=AI_DT)<=0){ai.cmd=null;return false;}
+  const T=C.mode==='goto'||C.mode==='chase'?C.to:head,dx=T.x-ape.pos.x,dz=T.z-ape.pos.z,d=Math.hypot(dx,dz),dir=Math.atan2(dx,dz);
+  if(C.mode!=='chase'&&d<(C.mode==='goto'?1.3:1.9)){ // got there
+    if(C.mode==='follow'){ai.rest=true;}else{ai.cmd={mode:'wait',t:10};ai.rest=true;}
+    const dy=wrapA((C.mode==='goto'?ape.yaw:dir)-ape.yaw);ape.yaw+=Math.max(-2*AI_DT,Math.min(2*AI_DT,dy));return true;}
+  const look=Math.min(d,1.5);ai.cmdTurn=(ai.cmdTurn||0)-AI_DT;
+  if(aiClear(ape,dir,look)>=look-0.01&&ai.cmdTurn<=0)ai.goalYaw=dir;
+  else if(ai.cmdTurn<=0||aiClear(ape,ai.goalYaw,1.5)<1.5){let best=ai.goalYaw,bs=-1e9; // a wall in the way: go around it
+    for(let k=0;k<16;k++){const y=k/16*Math.PI*2,len=aiClear(ape,y,8);let sc=4*Math.cos(wrapA(y-dir))+Math.min(len,8)*0.5+Math.random()*0.5;if(len<1.5)sc-=20;if(sc>bs){bs=sc;best=y;}}
+    ai.goalYaw=best;ai.cmdTurn=0.8;}
+  if((ai.stuck+=AI_DT)>3){if(ai.lastCheck.distanceTo(ape.pos)<1){ai.goalYaw+=Math.PI*(0.5+Math.random());ai.cmdTurn=1.5;}ai.lastCheck.copy(ape.pos);ai.stuck=0;}
+  const dy=wrapA(ai.goalYaw-ape.yaw),mx=2.5*AI_DT;ape.yaw+=Math.max(-mx,Math.min(mx,dy));
+  return true;
+}
+const AI_REST=new Float32Array([-0.28,-0.55,0.22,0.28,-0.55,0.22]); // arms still at its sides: it stays where it is
+
+// ---------- tag: you and the AIs play tag ----------
+const TAG={on:false,it:null,cool:0,meTags:0,aiTags:0,itT:0,hudT:0,big:'',bigT:0};
+const itC=document.createElement('canvas');itC.width=128;itC.height=64;{const g=itC.getContext('2d');g.fillStyle='#e53b2f';g.beginPath();g.roundRect(4,4,120,56,26);g.fill();g.fillStyle='#fff';g.font='bold 40px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText('IT',64,35);}
+const itTex=new THREE.CanvasTexture(itC);itTex.colorSpace=THREE.SRGBColorSpace;
+const itMark=new THREE.Sprite(new THREE.SpriteMaterial({map:itTex,depthWrite:false}));itMark.scale.set(0.3,0.15,1);itMark.visible=false;scene.add(itMark);
+const tagC=document.createElement('canvas');tagC.width=768;tagC.height=170;const tagX=tagC.getContext('2d');
+const tagTex=new THREE.CanvasTexture(tagC);tagTex.colorSpace=THREE.SRGBColorSpace;
+const tagMesh=new THREE.Mesh(new THREE.PlaneGeometry(0.5,0.5*170/768),new THREE.MeshBasicMaterial({map:tagTex,transparent:true,depthTest:false,depthWrite:false}));
+tagMesh.position.set(0,0.24,-1.05);tagMesh.renderOrder=1000;tagMesh.visible=false;tagMesh.frustumCulled=false;camera.add(tagMesh);
+let avatarFur=null;
+function furOf(root){const L=[];root.traverse(o=>{if(o.isMesh&&o.material&&/Body/.test(o.material.name)){if(root===avatar&&!o.userData.ownMat){o.material=o.material.clone();o.userData.ownMat=true;}L.push(o.material);}});return L;}
+function tint(mats,on){for(const m of mats)m.color.setHex(on?0xff5a48:0xffffff);}
+const mmss=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+function drawTagHud(){
+  const g=tagX;g.clearRect(0,0,768,170);if(!TAG.on){tagMesh.visible=false;return;}
+  const me=TAG.it==='me';
+  g.fillStyle='rgba(10,18,14,0.7)';g.beginPath();g.roundRect(134,6,500,TAG.bigT>0?160:110,30);g.fill();g.fillStyle=me?'rgba(170,34,24,0.95)':'rgba(30,44,36,0.95)';g.beginPath();g.roundRect(134,6,500,62,30);g.fill();
+  g.textAlign='center';g.textBaseline='middle';g.fillStyle='#fff';g.font='bold 32px system-ui,sans-serif';
+  g.fillText((me?"YOU'RE IT":'AI is IT · run!')+'  ·  '+mmss(TAG.itT),384,38);
+  g.font='24px system-ui,sans-serif';g.fillStyle='#d8e6dc';g.fillText('Your tags '+TAG.meTags+'   ·   AI tags '+TAG.aiTags,384,92);
+  if(TAG.bigT>0){g.font='bold 44px system-ui,sans-serif';g.fillStyle=me?'#ff8a7a':'#9ff0a8';g.fillText(TAG.big,384,140);}
+  tagTex.needsUpdate=true;tagMesh.visible=true;
+}
+function tagBeep(hi){try{if(!actx)return;const t=actx.currentTime,o=actx.createOscillator(),gg=actx.createGain();o.type='square';o.frequency.setValueAtTime(hi?880:440,t);o.frequency.setValueAtTime(hi?1320:330,t+0.09);
+  gg.gain.setValueAtTime(0.12,t);gg.gain.exponentialRampToValueAtTime(0.001,t+0.3);o.connect(gg);gg.connect(actx.destination);o.start(t);o.stop(t+0.32);}catch(e){}
+  for(const h of hand)try{h.src?.gamepad?.hapticActuators?.[0]?.pulse(0.8,120);}catch(e){}}
+function setIt(p,by){
+  TAG.it=p;TAG.cool=p?2.5:0;TAG.itT=0;
+  if(avatar){avatarFur=avatarFur||furOf(avatar);tint(avatarFur,p==='me');}
+  for(const a of ais){a.body.fur=a.body.fur||furOf(a.body.obj);tint(a.body.fur,a===p);}
+  if(by==='me')TAG.meTags++;else if(by)TAG.aiTags++;
+  if(p){TAG.big=p==='me'?(by?'Tagged! Now get them':"You're it! Tag the AI"):(by==='me'?'Tag! Run away!':by?'AI tagged AI':'The AI is it! Run!');TAG.bigT=2.5;tagBeep(p!=='me');}
+  drawTagHud();
+}
+function startTag(){
+  if(!AIQ)return 'Still loading';if(LES.on)stopLesson();if(!ais.length)spawnAI();if(!ais.length)return 'Still loading';
+  TAG.on=true;TAG.meTags=0;TAG.aiTags=0;setIt(Math.random()<0.5?'me':ais[Math.floor(Math.random()*ais.length)],null);return 'Tag started';
+}
+function stopTag(){if(!TAG.on)return 'Not playing tag';TAG.on=false;setIt(null);for(const a of ais)a.cmd=null;itMark.visible=false;drawTagHud();return 'Tag stopped';}
+// distance from a point to a body: a line from the head down 0.65 m
+function bodyDist(p,top){const y=Math.max(top.y-0.65,Math.min(top.y,p.y));return Math.hypot(p.x-top.x,p.y-y,p.z-top.z);}
+function touches(it,who){
+  if(it==='me'){const P=who.ape.pos;return hand.some(h=>bodyDist(h.last,P)<0.38)||head.distanceTo(P)<0.6;}
+  const P=who==='me'?head:who.ape.pos;return it.ape.hands.some(h=>bodyDist(h.last,P)<0.38)||it.ape.pos.distanceTo(P)<0.7;
+}
+function tagTick(dt){
+  if(!TAG.on)return;
+  if(TAG.it!=='me'&&!ais.includes(TAG.it)){if(ais.length)setIt('me',null);else{stopTag();return;}}
+  TAG.itT+=dt;if(TAG.cool>0)TAG.cool-=dt;if(TAG.bigT>0)TAG.bigT-=dt;
+  const players=['me',...ais.filter(a=>!a.caught)],posOf=p=>p==='me'?head:p.ape.pos,it=TAG.it,ip=posOf(it);
+  for(const a of ais){
+    if(a===it){
+      if(TAG.cool>0){a.cmd={mode:'stay',t:1};continue;} // counts to three before chasing
+      let best=null,bd=1e9;for(const q of players){if(q===a)continue;const d=posOf(q).distanceTo(a.ape.pos);if(d<bd){bd=d;best=q;}}
+      a.cmd=best?{mode:'chase',t:1,to:posOf(best)}:null;
+    }else{const d=ip.distanceTo(a.ape.pos);a.cmd=d<22?{mode:'away',t:1,from:ip}:null;}
+  }
+  if(TAG.cool<=0)for(const q of players)if(q!==it&&touches(it,q)){setIt(q,it);break;}
+  if(TAG.it!=='me'&&TAG.it){itMark.visible=true;itMark.position.copy(TAG.it.ape.pos);itMark.position.y+=0.62;}else itMark.visible=false;
+  if((TAG.hudT-=dt)<=0||TAG.bigT>0){TAG.hudT=0.25;drawTagHud();}
+}
+
+// ---------- input: snap turn + reset ----------
+let turnReady=true;
+function readSticks(){
+  let reset=false,x=0;
+  for(const h of hand){const gp=h.src?.gamepad;if(!gp)continue;
+    if(!h.isLeft){x=gp.axes[2]??0;if(Math.abs(x)<0.1)x=gp.axes[0]??0;}
+    if(gp.buttons[3]?.pressed)reset=true;}
+  if(Math.abs(x)>0.7&&turnReady){turn(x>0?-45:45);turnReady=false;}
+  if(Math.abs(x)<0.3)turnReady=true;
+  if(reset)respawn();
+}
+let pendingSpawn=true;
+function respawn(){pendingSpawn=false;camera.updateMatrix();dolly.position.set(SPAWN.x,0.9-camera.position.y,SPAWN.z);dolly.rotation.set(0,Math.PI/2,0);rig.vel.set(0,0,0);initValues();}
+
+// ---------- loop ----------
+let last=performance.now(),t0=performance.now();
+function frame(now){
+  const dt=Math.min(0.05,(now-last)/1000);last=now;
+  const xr=renderer.xr.isPresenting;
+  if(xr&&bvh){
+    renderer.xr.updateCamera(camera);readHead();
+    {const r=head.x>390;scene.fog.near=r?35:18;scene.fog.far=r?80:55;} // the test room is long: see to the far end
+    if(pendingSpawn){if(camera.position.y>0.2)respawn();else{renderer.render(scene,camera);return;}}
+    if(!killing){ // frozen while the Grinner has you
+      readSticks();
+      updateOwner(dt);
+      physicsStep(dt);
+      locomotionUpdate(dt);
+      recordHuman(dt);
+      voiceTick(dt);
+    }
+    if(head.y<-45)respawn();
+    updateAvatar();
+    updateMonsters(dt);
+    tagTick(dt);
+    updateAIs(dt);
+    updateHunters(dt);
+    lessonTick(dt);
+    {const b=OP.fastLearn?9:3.5,both=ais.length&&hunters.length;trainTick(both?b/2:b);hunterTrainTick(both?b/2:b);} // both brains share the practice time
+  }else{
+    // flat screen: slow look around the starting room while the menu is up
+    const t=(now-t0)/1000;dolly.position.set(-4,0,61);dolly.rotation.set(0,0,0);
+    camera.position.set(0,1.1,0);camera.rotation.set(-0.08,Math.PI/2+Math.sin(t*0.15)*0.9,0);
+    if(avatar)avatar.visible=false;
+  }
+  renderer.render(scene,camera);
+}
+
+// ---------- entering VR ----------
+const vrBtn=$('vr'),msg=$('vrmsg');
+let session=null;
+async function enterVR(){
+  try{actx=actx||new AudioContext();actx.resume();}catch(e){}
+  try{micGraph();MIC.ctx?.resume();}catch(e){}
+  if(session){session.end();return;}
+  try{
+    const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']});
+    session=s;s.addEventListener('squeezestart',talkDown);s.addEventListener('squeezeend',talkUp); // hold a grip to talk to the AI
+    s.addEventListener('end',()=>{session=null;vrBtn.textContent='Tap to enter VR';$('ui').classList.remove('hide');});
+    await renderer.xr.setSession(s);
+    $('ui').classList.add('hide');
+    camera.position.set(0,0,0);camera.rotation.set(0,0,0);
+    pendingSpawn=true;
+  }catch(err){
+    msg.textContent='VR could not start: '+(err&&err.message||err)+'. Open this page in a VR headset browser.';
+  }
+}
+let ready=false;
+$('ui').addEventListener('click',()=>{if(ready)enterVR();});
+navigator.xr?.addEventListener?.('sessiongranted',()=>{if(ready)enterVR();});
+async function checkVR(){
+  let ok=false;
+  try{ok=!!(navigator.xr&&await navigator.xr.isSessionSupported('immersive-vr'));}catch(e){}
+  if(ok){ready=true;vrBtn.textContent='Tap to enter VR';}
+  else{vrBtn.textContent='VR not available';
+    msg.textContent=navigator.xr?'This browser can\'t run VR. Open this page in a VR headset browser.':'This browser has no VR support. Open this page in a VR headset browser.';}
+}
+
+(async()=>{
+  renderer.setAnimationLoop(frame);
+  try{
+    const [mb,cb,pb,gb,nb]=await Promise.all([fetchP('assets/map.json'),fetchP('assets/collision.json'),fetchP('assets/player.json'),fetchP('assets/grinner.json'),fetchP('assets/nav.json')]);
+    $('vr').textContent='Building map';
+    const [map,col,pl,gr]=await Promise.all([parse(mb),parse(cb),parse(pb),parse(gb),loadNav(nb)]);
+
+    map.scene.traverse(o=>{if(o.isMesh&&!o.geometry.attributes.normal&&!o.material.isMeshBasicMaterial)o.geometry.computeVertexNormals();});
+    splitInstances(map.scene);scene.add(map.scene);
+    buildCollider(col);
+    setupAI(pl.scene);setupAvatar(pl.scene);setupMonster(gr);buildTestRoom();setTimeout(startBrain,3000);askMic(); // the talking brain downloads in the background; the browser asks for the mic now, before VR
+        await checkVR();
+  }catch(err){$('vr').textContent='Map failed to load';$('vrmsg').textContent=err.message;}
+})();
+}
+</script>
+</body>
+</html>
