@@ -70,7 +70,7 @@ function vegSprite(t, kind) {
   });
 }
 function face(ctx, e, t) {
-  const cute = e.hp > 0, hurt = cute && (e.ko > 0 || e.hp < 35), y = e.type === 'broccoli' ? 6 : 1;
+  const cute = e.hp > 0, hurt = cute && (e.ko > 0 || e.hp < 35 || e.pain > 35 || e.flinch > 0), y = e.type === 'broccoli' ? 6 : 1;
   ctx.lineCap = 'round'; ctx.lineWidth = 2; ctx.strokeStyle = ctx.fillStyle = '#21101c';
   for (const s of [-3, 9]) {
     ctx.beginPath();
@@ -136,6 +136,17 @@ const DRAW = {
 
 // Backdrops. Each paints in screen space; `far(k)` gives a parallax x offset.
 const MAPS = {
+  chamber: { name: 'Chamber', g: 1, floor: '#2a2b30', top: '#8d9097', back(x, W, H, gy, z, far) {
+    x.fillStyle = '#5d6068'; x.fillRect(0, 0, W, H);
+    // Concrete panels that move with the floor, so they double as a measuring grid
+    const k = 150 * z, o = (W / 2 + far(1)) % k; x.lineWidth = Math.max(1, 2 * z);
+    for (const [d, c] of [[0, '#4b4e55'], [1.6 * z, '#6d7079']]) { x.strokeStyle = c; x.beginPath(); for (let i = o - k; i < W + k; i += k) { x.moveTo(i + d, 0); x.lineTo(i + d, H); } for (let j = gy; j > -k; j -= k) { x.moveTo(0, j + d); x.lineTo(W, j + d); } x.stroke(); }
+    x.fillStyle = '#4b4e55'; for (let i = o - k; i < W + k; i += k) for (let j = gy; j > -k; j -= k) for (const [a, b] of [[16, -16], [-16, -16], [16, 16], [-16, 16]]) x.fillRect(i + a * z - 1.5 * z, j + b * z - 1.5 * z, 3 * z, 3 * z);
+    // Hanging lamps
+    const L = 600 * z, l0 = (W / 2 + far(1) + 75 * z) % L, top = gy - 520 * z;
+    for (let i = l0 - L; i < W + L; i += L) { const g = x.createLinearGradient(0, top, 0, gy); g.addColorStop(0, 'rgba(255,246,214,.34)'); g.addColorStop(1, 'rgba(255,246,214,.03)'); x.fillStyle = g; x.beginPath(); x.moveTo(i - 34 * z, top); x.lineTo(i + 34 * z, top); x.lineTo(i + 250 * z, gy); x.lineTo(i - 250 * z, gy); x.fill(); x.fillStyle = '#26272b'; x.fillRect(i - 1.5 * z, 0, 3 * z, Math.max(0, top - 18 * z)); x.beginPath(); x.moveTo(i - 14 * z, top - 20 * z); x.lineTo(i + 14 * z, top - 20 * z); x.lineTo(i + 40 * z, top); x.lineTo(i - 40 * z, top); x.fill(); x.fillStyle = '#fff6d6'; x.fillRect(i - 34 * z, top, 68 * z, 5 * z); }
+    const s = x.createLinearGradient(0, gy - 130 * z, 0, gy); s.addColorStop(0, 'rgba(20,21,25,0)'); s.addColorStop(1, 'rgba(20,21,25,.38)'); x.fillStyle = s; x.fillRect(0, gy - 130 * z, W, 130 * z);
+  } },
   garden: { name: 'Garden', g: 1, floor: '#6b4226', top: '#58a83c', back(x, W, H, gy, z, far, t) {
     const s = x.createLinearGradient(0, 0, 0, gy); s.addColorStop(0, '#45b3e8'); s.addColorStop(1, '#d3f1ec'); x.fillStyle = s; x.fillRect(0, 0, W, H);
     x.fillStyle = '#fff3b8'; x.beginPath(); x.arc(W * .78 + far(.02), Math.max(120, gy * .25), 38, 0, TAU); x.fill();
@@ -165,4 +176,14 @@ function hills(x, W, H, gy, z, o, h, col, w) {
   x.fillStyle = col; x.beginPath(); x.moveTo(0, H); w *= z; h *= z;
   for (let i = 0; i <= W + 12; i += 12) { const u = (i - o - W / 2) / w; x.lineTo(i, gy - h * (.62 + .25 * Math.sin(u) + .13 * Math.sin(u * 2.3 + 1))); }
   x.lineTo(W + 12, H); x.fill();
+}
+
+// X-ray view
+function bones(x, b, e) {
+  const c = b.broken ? '#ff6a5a' : '#f3efe2', k = b.k; x.lineCap = 'round';
+  if (k === 'head') { x.fillStyle = c; x.fill(el(1, -2, 13, 12)); x.fill(rr(-5, 6, 13, 9, 3)); x.fillStyle = '#1b1c20'; x.fill(el(-2, -1, 3.2, 4)); x.fill(el(8, -1, 3, 4)); return; }
+  if (k === 'torso') { line(x, 'M0-22V22', c, 4); line(x, 'M-9-14Q0-19 9-14M-10-6Q0-11 10-6M-9 2Q0-3 9 2M-9 19Q0 13 9 19', c, 2.6); const s = 1 + ((e.beat || 0) % 1 < .15 && e.pulse > 4 ? .3 : 0); x.fillStyle = e.pulse > 4 ? '#ff4a5a' : '#6b4148'; x.fill(el(3, -9, 4.6 * s, 5.2 * s)); return; }
+  const h = k.includes('leg') ? 12 : 10;
+  if (b.broken) line(x, `M-1 ${-h}L1-2M4 1L-1 ${h}`, c, 4); else line(x, `M0 ${-h}V${h}`, c, 4);
+  x.fillStyle = c; for (const y of [-h, h]) { x.fill(el(-2, y, 2.6)); x.fill(el(2, y, 2.6)); }
 }

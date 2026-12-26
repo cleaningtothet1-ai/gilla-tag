@@ -1,6 +1,6 @@
 # Vegetable Playground
 
-A 2D ragdoll sandbox that runs in the browser, on phones and desktops. It is an unofficial fan game inspired by Melon Sandbox and is not affiliated with its makers. The art and sound are original and generated in code.
+A 2D ragdoll sandbox that runs in the browser, on phones and desktops. It is an unofficial fan game inspired by Melon Sandbox and People Playground, and is not affiliated with their makers. The art and sound are original and generated in code.
 
 Open `index.html` to play. There is no build step.
 
