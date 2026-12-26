@@ -75,12 +75,14 @@ function face(ctx, e, t) {
   for (const s of [-3, 9]) {
     ctx.beginPath();
     if (!cute) { ctx.moveTo(s - 3, y - 3); ctx.lineTo(s + 3, y + 3); ctx.moveTo(s + 3, y - 3); ctx.lineTo(s - 3, y + 3); ctx.stroke(); }
+    else if (e.rage) { const k = s < 0 ? 1 : -1; ctx.fillStyle = '#fff'; ctx.ellipse(s, y, 4.6, 5, 0, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.fillStyle = '#e0141c'; ctx.arc(s + 1, y + .8, 2.6, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.lineWidth = 3; ctx.moveTo(s - 5 * k, y - 7); ctx.lineTo(s + 4 * k, y - 3); ctx.stroke(); ctx.lineWidth = 2; }
     else if (hurt) { const k = s < 0 ? 1 : -1; ctx.moveTo(s - 3 * k, y - 3); ctx.lineTo(s + 2 * k, y); ctx.lineTo(s - 3 * k, y + 3); ctx.stroke(); }
     else if ((t + e.id * 37) % 210 < 7) { ctx.moveTo(s - 3, y); ctx.lineTo(s + 3, y); ctx.stroke(); }
     else { ctx.fillStyle = '#fff'; ctx.ellipse(s, y, 4.2, 5, 0, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.fillStyle = '#21101c'; ctx.ellipse(s + 1.2, y + .6, 2.3, 3, 0, 0, TAU); ctx.fill(); }
   }
   ctx.beginPath();
   if (!cute) { ctx.moveTo(0, y + 10); ctx.lineTo(7, y + 10); }
+  else if (e.rage) { ctx.fillStyle = '#21101c'; ctx.ellipse(3.5, y + 10, 5, 3.4, 0, 0, TAU); ctx.fill(); }
   else if (hurt) ctx.arc(3.5, y + 13, 3.5, Math.PI, TAU);
   else ctx.arc(3.5, y + 7, 4, .3, Math.PI - .3);
   ctx.stroke();

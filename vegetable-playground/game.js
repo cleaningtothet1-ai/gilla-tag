@@ -155,12 +155,12 @@ function grab(e, b) {
 }
 
 /* ---------- Damage ---------- */
-function kill(e) { if (e.hp > -1) { e.hp = Math.min(e.hp, 0); for (const j of holds(e)) unjoin(j); if (sel?.e === e) refresh(); } }
+function kill(e) { if (e.hp > -1) { e.hp = Math.min(e.hp, 0); e.rage = false; for (const j of holds(e)) unjoin(j); if (sel?.e === e) refresh(); } }
 function hurt(b, amt, p, bleed) {
   const e = b.e; if (!isVeg(e) || amt < 1 || !e.b.includes(b)) return;
   amt /= e.def.veg.tough;
   const was = e.hp > 0; b.hp -= amt; e.hp = Math.max(-1, e.hp - amt * (b.k === 'head' ? .9 : b.k === 'torso' ? .65 : .3));
-  if (amt > 8) e.ko = Math.max(e.ko, Math.min(240, amt * 3)), e.up = 0;
+  if (amt > 8) e.rage ? (amt > 30 && (e.ko = Math.max(e.ko, 25))) : (e.ko = Math.max(e.ko, Math.min(240, amt * 3)), e.up = 0);
   if (bleed) b.bleed = Math.max(b.bleed, amt * 6);
   if (amt > 4 && p) { splat(p.x, p.y, e.def.veg.juice, Math.min(16, 2 + amt / 5), 2 + amt / 25); spot(b, p, e.def.veg.juice, clamp(amt / 6, 2, 7)); }
   if (e.type === 'chili' && amt > 12) b.fire = 200;
@@ -225,11 +225,11 @@ function use(e, held) {
   else if (d.launch) { if (e.cd <= 0) { e.cd = 50; const t = tipOf(e), r = make('rocket', t.x + t.dx * 20, t.y + t.dy * 20, { flip: e.flip }); r.owner = v?.id || e.id; r.on = true; r.age = 0; r.b[0].collisionFilter.own = 1; Body.setAngle(r.b[0], e.b[0].angle); Body.setVelocity(r.b[0], { x: t.dx * 15, y: t.dy * 15 }); push(e.b[0], -t.dx * 4, -t.dy * 4); noise(.4, 700, .4); } }
   else if (d.on) { e.on = !e.on; tone(e.on ? 260 : 420, e.on ? 420 : 240, .08, 'square', .06); if (e.type === 'cart' && e.on) e.b.forEach(b => Body.setStatic(b, false)); }
   else if (d.fuse) { e.fuse = e.fuse || d.fuse; tone(900, 900, .05, 'square', .08); }
+  else if (d.dose) { const b = bodiesOf().find(b => isVeg(b.e) && b.e !== v && Math.hypot(b.position.x - e.b[0].position.x, b.position.y - e.b[0].position.y) < 60); if (b) dose(e, b.e); else if (v) v.swing = 26; }
   else if (d.grip !== undefined && v) { v.swing = 26; noise(.1, 1500, .08); }
-  else if (d.dose) { const b = bodiesOf().find(b => isVeg(b.e) && b.e !== v && Math.hypot(b.position.x - e.b[0].position.x, b.position.y - e.b[0].position.y) < 60); if (b) dose(e, b.e); }
   refresh();
 }
-function pose(e) { const m = ['stand', 'walk', 'sit', 'limp']; e.mode = m[(m.indexOf(e.mode) + 1) % 4]; e.stuck = 0; tone(400, 600, .06, 'triangle', .1); refresh(); }
+function pose(e) { if (e.rage) return setRage(e, false); const m = ['stand', 'walk', 'sit', 'limp']; e.mode = m[(m.indexOf(e.mode) + 1) % 4]; e.stuck = 0; tone(400, 600, .06, 'triangle', .1); refresh(); }
 const push = (b, x, y) => { if (!b.isStatic) Body.setVelocity(b, { x: b.velocity.x + x, y: b.velocity.y + y }); };
 function ray(x, y, dx, dy, len, skip) {
   const out = [], x2 = x + dx * len, y2 = y + dy * len;
@@ -304,30 +304,64 @@ function hit(b, o, v, full, q) {
 function turn(b, target, k, max) { if (!b || b.isStatic) return; const w = clamp(-wrap(b.angle - target) * .24, -max, max); Body.setAngularVelocity(b, b.angularVelocity + (w - b.angularVelocity) * k); }
 function relTurn(l, want, k) { const { p, k: c } = l; if (p.isStatic && c.isStatic) return; const err = wrap(c.angle - p.angle - want), dv = (clamp(-err * .25, -.3, .3) - (c.angularVelocity - p.angularVelocity)) * k, ip = p.isStatic ? 1e9 : p.inertia, ic = c.isStatic ? 1e9 : c.inertia; if (!c.isStatic) Body.setAngularVelocity(c, c.angularVelocity + dv * ip / (ip + ic)); if (!p.isStatic) Body.setAngularVelocity(p, p.angularVelocity - dv * ic / (ip + ic)); }
 const RANGE = { head: [-.6, .6], uarm: [-3, 1.4], larm: [-2.4, .1], uleg: [-2.1, 1], lleg: [-.05, 2.3] };
+// Berserk: hunt the nearest living vegetable, or failing that something breakable.
+function setRage(e, on) {
+  e.rage = on; e.run = false; e.aim = null; e.mode = 'stand'; e.stuck = 0;
+  if (on) { e.ko = 0; tone(180, 520, .3, 'sawtooth', .12); } else { for (const j of holds(e)) if (j.a.e.def.cone) j.a.e.on = false; tone(420, 240, .15, 'triangle', .1); }
+  refresh();
+}
+function faceTo(e, f) {
+  if (e.face === f || tick - (e.turned || -99) < 25) return; e.turned = tick;
+  const held = holds(e).map(j => [j.a.e, j.b]); holds(e).forEach(unjoin); e.face = f; for (const [i, arm] of held) grab(i, arm);
+}
+function berserk(e, torso) {
+  const p = torso.position, mid = o => (part(o, 'torso') || o.b[0]).position, near = l => l.sort((a, b) => Math.hypot(mid(a).x - p.x, mid(a).y - p.y) - Math.hypot(mid(b).x - p.x, mid(b).y - p.y))[0];
+  const t = near(ents.filter(o => o !== e && alive(o))) || near(ents.filter(o => o.def.hp && !o.def.boom)), hs = holds(e);
+  if (tick % 9 === 0) puff(p.x + rnd(-10, 10), p.y - 58, rnd(-.6, .6), -1.6, 5, '#ff5a3c', 28);
+  if (!t) { e.run = true; e.aim = null; for (const j of hs) if (j.a.e.def.cone) j.a.e.on = false; return; }
+  const q = mid(t), dx = q.x - p.x, d = Math.abs(dx), lvl = Math.abs(q.y - p.y) < 130, w = hs[0]?.a.e, k = w?.def;
+  if (d > 14) faceTo(e, Math.sign(dx));
+  e.aim = clamp(Math.atan2(q.y - (p.y - 12), Math.max(d, 20)), -1, 1);
+  const iced = k?.cone === 'ice' && isVeg(t) && t.b.filter(b => b.ice).length > t.b.length / 2, bare = !w || iced;
+  const reach = iced ? 38 + k.w * .5 : bare ? 38 : k.gun || k.launch ? 330 : k.cone ? 130 : k.fuse ? 300 : 34 + k.w * .5;
+  e.run = d > reach && tick > (e.wait || 0);
+  if (iced) w.on = false; else if (k?.cone) { w.on = d < 210; return; }
+  if (e.up < .5 || d > reach + (bare || k.cat === 'melee' || k.dose ? 34 : 0)) return; // bodies touch before `reach`, so swing on contact
+  if (k?.fuse) { w.fuse = 60; e.wait = tick + 80; const f = e.face; hs.forEach(j => j.a.e === w && unjoin(j)); Body.setPosition(w.b[0], { x: p.x + f * 34, y: p.y - 40 }); Body.setVelocity(w.b[0], { x: f * clamp(d / 28, 3, 13), y: -7 }); return; }
+  if (k?.gun || k?.launch) { if (lvl) use(e); return; }
+  if (k?.dose) { use(w); return; }
+  if (e.swing <= 0) { e.swing = 26; noise(.1, 1500, .08); }
+  if (bare && e.swing === 13 && lvl) {
+    noise(.08, 420, .3); if (isVeg(t)) { const b = t.b[Math.random() * t.b.length | 0]; if (b.ice) later.push(() => shatter(b)); else hurt(b, 20, b.position, false); push(torsoOf(t), e.face * 5, -2); } else { t.hp -= 24; push(t.b[0], e.face * 3, -1); if (t.hp <= 0) later.push(() => smash(t)); }
+  }
+}
+const torsoOf = e => part(e, 'torso') || e.b[0];
 function veg(e) {
   const f = e.face || (e.face = 1), w = whole(e), torso = part(e, 'torso'), live = e.hp > 0 && torso;
   if (e.ko > 0) e.ko--; if (e.tears > 0) e.tears--; if (e.swing > 0) e.swing--;
   if (e.poison && e.hp > 0) { e.hp -= .08; if (tick % 12 === 0 && torso) puff(torso.position.x, torso.position.y - 40, 0, -.6, 3, '#a860dc', 40); if (e.hp <= 0) kill(e); }
   const awake = live && e.ko <= 0, up = awake && e.mode !== 'limp' && tick - e.touch < 6 && !e.fizz;
-  e.up = clamp(e.up + (up ? .02 : awake && tick - e.touch < 30 ? 0 : -.05), 0, 1);
+  if (e.rage && awake) berserk(e, torso); else e.run = false;
+  e.up = clamp(e.up + (up ? e.rage ? .05 : .02 : awake && tick - e.touch < 30 ? 0 : -.05), 0, 1);
   for (const l of e.limbs) {
     if (l.p.ice || l.k.ice) { relTurn(l, l.rel, .9); continue; }
     const r = RANGE[l.k.k.replace(/\d/, '')], lo = f > 0 ? r[0] : -r[1], hi = f > 0 ? r[1] : -r[0], a = wrap(l.k.angle - l.p.angle);
     if (a < lo || a > hi) relTurn(l, a < lo ? lo : hi, .5); else if (awake && e.mode !== 'limp') relTurn(l, 0, .05);
   }
   if (awake && e.mode !== 'limp' && torso) {
-    const k = e.up * .55, st = Math.sin(tick * .13), walk = e.mode === 'walk', sit = e.mode === 'sit', set = (n, a, kk = k, m = .2) => { const b = part(e, n); if (w.has(b) && !b.ice) turn(b, a, kk, m); };
+    const k = e.up * .55, pace = e.rage ? .24 : .13, st = Math.sin(tick * pace), walk = e.rage ? e.run : e.mode === 'walk', sit = e.mode === 'sit', set = (n, a, kk = k, m = .2) => { const b = part(e, n); if (w.has(b) && !b.ice) turn(b, a, kk, m); };
     if (e.up > .02) {
       // Legs carry the load: lift the body until they are straight.
       const feet = ['lleg1', 'lleg2'].map(n => part(e, n)).filter(b => w.has(b));
       if (feet.length && !sit && !torso.isStatic && !torso.ice) { const low = torso.position.y - (Math.max(...feet.map(b => b.position.y)) - 67); if (low > 1) Body.setVelocity(torso, { x: torso.velocity.x, y: torso.velocity.y + (-Math.min(3.5, low * .14) - torso.velocity.y) * .7 * e.up }); }
       const lean = walk ? .06 * f : 0; set('torso', lean); set('head', Math.sin(tick * .03 + e.id) * .04);
-      for (const [n, s] of [['1', 1], ['2', -1]]) { const u = walk ? st * s * .5 : sit ? -1.5 * f : s * .07; set('uleg' + n, u); set('lleg' + n, walk ? u + Math.max(0, Math.cos(tick * .13) * s) * .8 * f : sit ? 0 : u * -.6); }
-      if (walk && e.up > .6) { if (Math.abs(torso.velocity.x) < .35) e.stuck++; else e.stuck = 0; Body.setVelocity(torso, { x: torso.velocity.x + (f * 2.3 - torso.velocity.x) * .22, y: torso.velocity.y }); if (e.stuck > 70) { e.stuck = 0; if (holds(e).length) { e.mode = 'stand'; refresh(); } else e.face = -f; } }
+      for (const [n, s] of [['1', 1], ['2', -1]]) { const u = walk ? st * s * .5 : sit ? -1.5 * f : s * .07; set('uleg' + n, u); set('lleg' + n, walk ? u + Math.max(0, Math.cos(tick * pace) * s) * .8 * f : sit ? 0 : u * -.6); }
+      if (walk && e.up > .6) { if (Math.abs(torso.velocity.x) < .35) e.stuck++; else e.stuck = 0; Body.setVelocity(torso, { x: torso.velocity.x + (f * (e.rage ? 4.6 : 2.3) - torso.velocity.x) * .22, y: torso.velocity.y }); if (e.stuck > 70) { e.stuck = 0; if (e.rage) { if (Math.abs(torso.position.x) > WORLD - 80) faceTo(e, -f); else push(torso, 0, -9); } else if (holds(e).length) { e.mode = 'stand'; refresh(); } else e.face = -f; } }
     }
     for (const n of ['1', '2']) {
       const arm = part(e, 'larm' + n), h = arm && joints.find(j => j.kind === 'hold' && j.b === arm);
-      if (h) { let a = -1.5; const s = e.swing; if (h.a.e.def.cat === 'melee') a = s > 15 ? -2.7 : s > 0 ? -.5 : -1.2; a *= f; const kk = s ? .8 : .45, m = s ? .42 : .2; set('uarm' + n, a, kk, m); set('larm' + n, a, kk, m); turn(h.a, a + Math.PI / 2 * f, kk, m); }
+      if (h) { let a = -1.5; const s = e.swing; if (h.a.e.def.cat === 'melee') a = s > 15 ? -2.7 : s > 0 ? -.5 : -1.2; else if (e.rage && e.aim != null) a = e.aim - Math.PI / 2; a *= f; const kk = s ? .8 : .45, m = s ? .42 : .2; set('uarm' + n, a, kk, m); set('larm' + n, a, kk, m); turn(h.a, a + Math.PI / 2 * f, kk, m); }
+      else if (e.rage && e.up > .02) { const a = (e.swing > 0 && (e.swing > 13) === (n === '1') ? -1.7 : -.7) * f; set('uarm' + n, a, .7, .4); set('larm' + n, a - .5 * f, .7, .4); }
       else if (e.up > .02) { const s = n === '1' ? -1 : 1, a = walk ? st * s * .5 : s * .1; set('uarm' + n, a, k * .5); set('larm' + n, a - .15 * f, k * .5); }
     }
   }
@@ -455,14 +489,14 @@ function tone(a, b, dur, type, vol) { if (!sound || !ac || voices > 14) return; 
 const R = n => Math.round(n * 1e3) / 1e3;
 function snap() {
   const idx = b => [ents.indexOf(b.e), b.e.b.indexOf(b)];
-  return { v: 1, map, gravity, cam: { ...cam }, ents: ents.map(e => ({ id: e.id, t: e.type, f: e.flip, face: e.face, on: e.on, fuse: e.fuse, hp: R(e.hp), mode: e.mode, ko: e.ko, poison: e.poison, fizz: e.fizz, limbs: isVeg(e) ? e.limbs.map(l => l.k.k) : 0, b: e.b.map(b => ({ k: b.k, p: [R(b.position.x), R(b.position.y), R(b.angle), R(b.velocity.x), R(b.velocity.y), R(b.angularVelocity)], s: b.isStatic, hp: R(b.hp), fire: b.fire, char: R(b.char), ice: b.ice, bleed: R(b.bleed), spots: b.spots })) })),
+  return { v: 1, map, gravity, cam: { ...cam }, ents: ents.map(e => ({ id: e.id, t: e.type, f: e.flip, face: e.face, on: e.on, fuse: e.fuse, hp: R(e.hp), mode: e.mode, ko: e.ko, rage: e.rage, poison: e.poison, fizz: e.fizz, limbs: isVeg(e) ? e.limbs.map(l => l.k.k) : 0, b: e.b.map(b => ({ k: b.k, p: [R(b.position.x), R(b.position.y), R(b.angle), R(b.velocity.x), R(b.velocity.y), R(b.angularVelocity)], s: b.isStatic, hp: R(b.hp), fire: b.fire, char: R(b.char), ice: b.ice, bleed: R(b.bleed), spots: b.spots })) })),
     joints: joints.map(j => ({ id: j.id, k: j.kind, a: idx(j.a), b: j.b && idx(j.b), len: j.len, c: j.cs.map(c => ({ p: ends(c).map(p => [R(p.x), R(p.y)]), s: c.stiffness, l: c.length, d: c.damping })) })) };
 }
 function load(s) {
   clearAll(); nextId = Math.max(nextId, ...s.ents.map(e => e.id + 1), ...s.joints.map(j => j.id + 1)); setMap(MAPS[s.map] ? s.map : 'garden'); setGravity(s.gravity ?? 1);
   const made = s.ents.map(o => {
     const e = make(o.t, 0, -500, { flip: o.f, id: o.id }); if (!e) return null;
-    if (isVeg(e)) { for (const l of e.limbs.filter(l => !o.limbs.includes(l.k.k))) { Composite.remove(world, l.c); e.limbs = e.limbs.filter(x => x !== l); } for (const b of e.b.filter(b => !o.b.some(q => q.k === b.k))) { Composite.remove(world, b); e.b = e.b.filter(x => x !== b); } Object.assign(e, { face: o.face || 1, mode: o.mode, ko: o.ko, poison: o.poison, fizz: o.fizz }); }
+    if (isVeg(e)) { for (const l of e.limbs.filter(l => !o.limbs.includes(l.k.k))) { Composite.remove(world, l.c); e.limbs = e.limbs.filter(x => x !== l); } for (const b of e.b.filter(b => !o.b.some(q => q.k === b.k))) { Composite.remove(world, b); e.b = e.b.filter(x => x !== b); } Object.assign(e, { face: o.face || 1, mode: o.mode, ko: o.ko, poison: o.poison, fizz: o.fizz, rage: !!o.rage }); }
     e.hp = o.hp; e.on = o.on; e.fuse = o.fuse; e.age = 0;
     e.b.forEach((b, i) => { const q = o.b[i]; if (!q) return; const [x, y, a, vx, vy, va] = q.p; Body.setPosition(b, { x, y }); Body.setAngle(b, a); Body.setVelocity(b, { x: vx, y: vy }); Body.setAngularVelocity(b, va); Object.assign(b, { hp: q.hp, fire: q.fire, char: q.char, ice: q.ice, bleed: q.bleed, spots: q.spots, px: x, py: y, pa: a }); if (q.s) Body.setStatic(b, true); });
     if (isVeg(e)) for (const l of e.limbs) l.rel = wrap(l.k.angle - l.p.angle); return e;
@@ -560,19 +594,21 @@ $('shelf').onclick = e => { const b = e.target.closest('button'); if (b && !ghos
 const HINT = { hand: 'Drag things around. Drop a weapon on a hand to equip it.', use: 'Tap to use. Hold down for automatic fire.', pin: 'Tap something to pin it in mid-air.', weld: 'Drag from one thing onto another to weld them.', rope: 'Drag between two things, or to empty space.', spring: 'Drag between two things, or to empty space.', erase: 'Tap or swipe to erase.' };
 function setTool(t) { tool = t; endDrag(); held = null; document.querySelectorAll('#tools button').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); say(HINT[t]); }
 $('tools').onclick = e => { const b = e.target.closest('button'); if (b) setTool(b.dataset.tool); };
+let actsHtml = '';
 function select(b) { sel = b; refresh(); }
 function refresh() {
   const p = $('panel'), e = sel?.e; p.hidden = !e; if (!e) return; const v = isVeg(e), h = holder(e);
-  $('pname').textContent = e.def.name; $('pstate').textContent = v ? e.hp <= 0 ? 'Squashed' : { stand: 'Standing', walk: 'Walking', sit: 'Sitting', limp: 'Relaxed' }[e.mode] : e.fuse ? 'Fuse lit' : e.def.on ? e.on ? 'On' : 'Off' : h ? 'Held by ' + h.def.name : '';
+  $('pname').textContent = e.def.name; $('pstate').textContent = v ? e.hp <= 0 ? 'Squashed' : e.rage ? 'Berserk!' : { stand: 'Standing', walk: 'Walking', sit: 'Sitting', limp: 'Relaxed' }[e.mode] : e.fuse ? 'Fuse lit' : e.def.on ? e.on ? 'On' : 'Off' : h ? 'Held by ' + h.def.name : '';
   $('hp').hidden = !v; meter();
   const usable = !v && (e.def.gun || e.def.launch || e.def.on || e.def.fuse || e.def.dose || h) || v && alive(e) && holds(e).length;
-  const acts = [usable && ['use', e.def.on ? e.on ? 'Turn off' : 'Turn on' : e.def.fuse ? 'Light' : e.def.gun || e.def.launch ? 'Fire' : e.def.dose ? 'Inject' : 'Use item'], v && alive(e) && ['pose', 'Pose'], (h || v && holds(e).length) && ['drop', 'Drop'], !h && !(v && holds(e).length) && ['flip', 'Flip'], ['pin', sel.isStatic ? 'Unpin' : 'Pin'], !e.def.boom && !(e.def.m && !MAT[e.def.m].burn) && ['burn', sel.fire ? 'Put out' : 'Burn'], v && ['heal', e.hp > 0 ? 'Heal' : 'Revive'], ['copy', 'Copy'], ['del', 'Delete']].filter(Boolean);
-  $('acts').innerHTML = acts.map(([k, n]) => `<button data-a="${k}">${n}</button>`).join('');
+  const acts = [usable && ['use', e.def.on ? e.on ? 'Turn off' : 'Turn on' : e.def.fuse ? 'Light' : e.def.gun || e.def.launch ? 'Fire' : e.def.dose ? 'Inject' : 'Use item'], v && alive(e) && ['rage', e.rage ? 'Calm down' : 'Go berserk'], v && alive(e) && ['pose', 'Pose'], (h || v && holds(e).length) && ['drop', 'Drop'], !h && !(v && holds(e).length) && ['flip', 'Flip'], ['pin', sel.isStatic ? 'Unpin' : 'Pin'], !e.def.boom && !(e.def.m && !MAT[e.def.m].burn) && ['burn', sel.fire ? 'Put out' : 'Burn'], v && ['heal', e.hp > 0 ? 'Heal' : 'Revive'], ['copy', 'Copy'], ['del', 'Delete']].filter(Boolean);
+  const html = acts.map(([k, n]) => `<button data-a="${k}"${k === 'rage' ? ` aria-pressed="${!!e.rage}"` : ''}>${n}</button>`).join('');
+  if (html !== actsHtml) $('acts').innerHTML = actsHtml = html; // rebuilding mid-press would swallow the tap
 }
 function meter() { if (isVeg(sel?.e)) { const n = clamp(sel.e.hp, 0, 100); $('hpb').style.width = n + '%'; $('hp').setAttribute('aria-valuenow', Math.round(n)); } }
 $('acts').onclick = ev => {
   const a = ev.target.dataset.a; if (!a || !sel) return; const b = sel, e = b.e; wake();
-  if (a === 'use') use(e); if (a === 'pose') pose(e); if (a === 'pin') pin(b); if (a === 'drop') joints.filter(j => j.kind === 'hold' && (j.a.e === e || j.b.e === e)).forEach(unjoin);
+  if (a === 'use') use(e); if (a === 'pose') pose(e); if (a === 'rage') setRage(e, !e.rage); if (a === 'pin') pin(b); if (a === 'drop') joints.filter(j => j.kind === 'hold' && (j.a.e === e || j.b.e === e)).forEach(unjoin);
   if (a === 'flip') isVeg(e) ? e.face *= -1 : e.flip *= -1; if (a === 'burn') { const f = b.fire; for (const o of e.b) f ? o.fire = 0 : ignite(o); }
   if (a === 'heal') { const lost = !whole(e).has(part(e, 'head')); if (lost) say('No head, no healing. Spawn a fresh one.'); else dose({ def: { dose: 'revive' }, b: [] }, e); }
   if (a === 'copy') { const n = spawn(e.type, b.position.x + 90, b.position.y - 20); if (n) { if (isVeg(e)) n.face = e.face; else { n.flip = e.flip; Body.setAngle(n.b[0], e.type === 'cart' ? 0 : e.b[0].angle); } } }

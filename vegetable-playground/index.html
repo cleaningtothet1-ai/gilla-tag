@@ -28,7 +28,7 @@ h1{margin:0;font:400 clamp(19px,4.6vw,34px)/.95 "Titan One",Nunito,sans-serif;co
 #panel{position:fixed;right:calc(12px + var(--rt));top:calc(74px + env(safe-area-inset-top,0px));width:190px;background:var(--p);border-radius:14px;padding:10px}
 #panel p{margin:0 0 8px;display:flex;justify-content:space-between;align-items:baseline;gap:6px}#pname{font:400 18px/1.1 "Titan One",Nunito,sans-serif}#pstate{font-size:13px;color:var(--soft);text-align:right}
 #hp{height:10px;background:var(--q);border-radius:5px;overflow:hidden;margin-bottom:8px}#hpb{height:100%;background:#62cf4a;border-radius:5px}
-#acts{display:grid;grid-template-columns:1fr 1fr;gap:4px}#acts button{font-size:14px}#acts [data-a=use]{grid-column:1/-1;background:var(--hot);color:var(--p)}
+#acts{display:grid;grid-template-columns:1fr 1fr;gap:4px}#acts button{font-size:14px}#acts [data-a=use],#acts [data-a=rage]{grid-column:1/-1}#acts [data-a=use]{background:var(--hot);color:var(--p)}#acts [data-a=rage]{background:#d3222a;color:#fff}#acts [aria-pressed=true]{box-shadow:inset 0 0 0 3px #fff}
 #menu{position:fixed;z-index:3;right:calc(12px + var(--rt));top:calc(74px + env(safe-area-inset-top,0px));width:min(340px,calc(100vw - 24px));max-height:calc(100% - 90px);overflow:auto;background:var(--p);border-radius:14px;padding:14px;box-shadow:0 0 0 3px var(--r)}
 #menu h2{font:400 17px/1.2 "Titan One",Nunito,sans-serif;margin:14px 0 6px}#menu h2:first-child{margin-top:0}#menu p{margin:0;color:var(--soft);font-size:14px;line-height:1.45}
 .seg{display:flex;gap:4px}.seg label{flex:1;position:relative}.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}.seg span{display:grid;place-items:center;min-height:44px;background:var(--q);border-radius:10px;font-size:14px}.seg input:checked+span{background:var(--hot);color:var(--p)}.seg input:focus-visible+span{outline:3px solid #fff}
@@ -60,7 +60,7 @@ h1{margin:0;font:400 clamp(19px,4.6vw,34px)/.95 "Titan One",Nunito,sans-serif;co
 <h2>Gravity</h2><div class="seg"><label><input type="radio" name="grav" value="0"><span>None</span></label><label><input type="radio" name="grav" value="0.4"><span>Low</span></label><label><input type="radio" name="grav" value="1" checked><span>Normal</span></label><label><input type="radio" name="grav" value="2"><span>Heavy</span></label></div>
 <label class="chk" style="margin-top:8px"><input type="checkbox" id="juice" checked>Juice splatter</label><label class="chk"><input type="checkbox" id="sound" checked>Sound</label>
 <h2>Saves in this browser</h2><div id="slots"></div>
-<h2>How to play</h2><p>Tap an item to drop it in, or drag it up into the world. Drop a weapon on a hand to equip it, then double-tap the vegetable to use it. Drag the sky to look around, pinch or scroll to zoom.</p>
+<h2>How to play</h2><p>Tap an item to drop it in, or drag it up into the world. Drop a weapon on a hand to equip it, then double-tap the vegetable to use it. Go berserk makes a vegetable attack everyone near it. Drag the sky to look around, pinch or scroll to zoom.</p>
 <p style="margin-top:8px">Keyboard: 1 to 7 tools, F use, P pin, X erase, Q and E spin while dragging, G slow motion, Space pause, Ctrl Z undo. Right-click also uses.</p>
 <p style="margin-top:8px">An unofficial fan game inspired by Melon Sandbox. Not affiliated with its makers. All art and sound here is original.</p></section>
 <nav id="dock" aria-label="Items"><div id="cats"></div><div id="shelf"></div></nav>
