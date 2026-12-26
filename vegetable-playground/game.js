@@ -311,8 +311,33 @@ function hit(b, o, v, full, q) {
 function turn(b, target, k, max) { if (!b || b.isStatic) return; const w = clamp(-wrap(b.angle - target) * .24, -max, max); Body.setAngularVelocity(b, b.angularVelocity + (w - b.angularVelocity) * k); }
 function relTurn(l, want, k) { const { p, k: c } = l; if (p.isStatic && c.isStatic) return; const err = wrap(c.angle - p.angle - want), dv = (clamp(-err * .25, -.3, .3) - (c.angularVelocity - p.angularVelocity)) * k, ip = p.isStatic ? 1e9 : p.inertia, ic = c.isStatic ? 1e9 : c.inertia; if (!c.isStatic) Body.setAngularVelocity(c, c.angularVelocity + dv * ip / (ip + ic)); if (!p.isStatic) Body.setAngularVelocity(p, p.angularVelocity - dv * ic / (ip + ic)); }
 const RANGE = { head: [-.6, .6], uarm: [-3, 1.4], larm: [-2.4, .1], uleg: [-2.1, 1], lleg: [-.05, 2.3] };
+// Weapons within reach on the floor (or stuck in somebody) can be picked up.
+const openHand = e => { const w = whole(e); return ['larm2', 'larm1'].map(n => part(e, n)).find(b => b && w.has(b) && !b.broken && !joints.some(j => j.kind === 'hold' && j.b === b)); };
+function loose(e, reach, any) {
+  if (!openHand(e)) return null; const p = torsoOf(e).position; let best = null;
+  for (const i of ents) { const b = i.b[0], d = Math.abs(b.position.x - p.x); if (i.def.grip === undefined || holder(i) || b.isStatic || i.fuse || i.used || drag?.b === b || b.position.y < p.y - 90 || !any && (i.type === 'hose' || i.def.dose)) continue; if (d < reach) { reach = d; best = i; } }
+  return best && { i: best, d: reach };
+}
+// Taking control: walk, jump, grab and fight by hand.
+let ctl = null; const keys = { left: 0, right: 0, jump: 0, use: 0, grab: 0 };
+function setCtl(e) {
+  if (ctl === e) e = null; if (e && !alive(e)) return; ctl = e; for (const k in keys) keys[k] = 0; $('pad').hidden = !e; document.body.classList.toggle('ctl', !!e);
+  if (e) { if (e.rage) setRage(e, false); e.mode = 'stand'; for (const b of e.b) if (b.isStatic) Body.setStatic(b, false); select(null); say('You are the ' + e.def.name.toLowerCase() + (matchMedia('(pointer: coarse)').matches ? '.' : '. A and D walk, W jumps, F attacks, E grabs, Esc lets go.')); } else refresh();
+}
+function control(e, torso) {
+  const dir = keys.right - keys.left; if (dir) faceTo(e, dir); e.run = !!dir && e.face === dir; e.aim = null; e.stuck = 0;
+  if (keys.jump && tick - e.touch < 4 && e.up > .5 && tick > (e.jumped || 0)) { e.jumped = tick + 40; for (const b of e.b) push(b, dir * 1.5, -8.5); noise(.08, 700, .1); }
+  if (keys.use) { const n = keys.use++, armed = holds(e).length; if (armed) use(e, n > 1); if (!armed && e.swing <= 0) { e.swing = 26; noise(.1, 1500, .08); } }
+  if (keys.grab === 1) { keys.grab = 2; const l = loose(e, 75, true), h = holds(e); if (l) grab(l.i, openHand(e)); else h.forEach(unjoin); }
+  if (e.swing === 13 && !holds(e).length) { const p = torso.position, t = ents.filter(o => o !== e && (alive(o) || o.def.hp && !o.def.boom)).map(o => ({ o, d: (torsoOf(o).position.x - p.x) * e.face, y: Math.abs(torsoOf(o).position.y - p.y) })).filter(t => t.d > -10 && t.d < 80 && t.y < 130).sort((a, b) => a.d - b.d)[0]; if (t) punch(e, t.o); }
+}
+function punch(e, t) {
+  noise(.08, 420, .3);
+  if (isVeg(t)) { const b = t.b[Math.random() * t.b.length | 0]; if (b.ice) later.push(() => shatter(b)); else hurt(b, 20, b.position, false); push(torsoOf(t), e.face * 5, -2); } else { t.hp -= 24; push(t.b[0], e.face * 3, -1); if (t.hp <= 0) later.push(() => smash(t)); }
+}
 // Berserk: hunt the nearest living vegetable, or failing that something breakable.
 function setRage(e, on) {
+  if (on && ctl === e) setCtl(null);
   e.rage = on; e.run = false; e.aim = null; e.mode = 'stand'; e.stuck = 0;
   if (on) { e.ko = 0; tone(180, 520, .3, 'sawtooth', .12); } else { for (const j of holds(e)) if (j.a.e.def.cone) j.a.e.on = false; tone(420, 240, .15, 'triangle', .1); }
   refresh();
@@ -325,6 +350,9 @@ function berserk(e, torso) {
   const p = torso.position, mid = o => (part(o, 'torso') || o.b[0]).position, near = l => l.sort((a, b) => Math.hypot(mid(a).x - p.x, mid(a).y - p.y) - Math.hypot(mid(b).x - p.x, mid(b).y - p.y))[0];
   const t = near(ents.filter(o => o !== e && alive(o))) || near(ents.filter(o => o.def.hp && !o.def.boom)), hs = holds(e);
   if (tick % 9 === 0) puff(p.x + rnd(-10, 10), p.y - 58, rnd(-.6, .6), -1.6, 5, '#ff5a3c', 28);
+  // Unarmed? Grab a weapon first if one is handy.
+  const far = t ? Math.abs(mid(t).x - p.x) : 600, l = !hs.length && far > 60 && loose(e, Math.min(450, far + 160));
+  if (l) { const gx = l.i.b[0].position.x - p.x; if (l.d < 55) { if (e.up > .5) grab(l.i, openHand(e)); e.run = false; } else { faceTo(e, Math.sign(gx)); e.run = true; } return; }
   if (!t) { e.run = true; e.aim = null; for (const j of hs) if (j.a.e.def.cone) j.a.e.on = false; return; }
   const q = mid(t), dx = q.x - p.x, d = Math.abs(dx), lvl = Math.abs(q.y - p.y) < 130, w = hs[0]?.a.e, k = w?.def;
   if (d > 14) faceTo(e, Math.sign(dx));
@@ -338,9 +366,7 @@ function berserk(e, torso) {
   if (k?.gun || k?.launch) { if (lvl) use(e); return; }
   if (k?.dose) { use(w); return; }
   if (e.swing <= 0) { e.swing = 26; noise(.1, 1500, .08); }
-  if (bare && e.swing === 13 && lvl) {
-    noise(.08, 420, .3); if (isVeg(t)) { const b = t.b[Math.random() * t.b.length | 0]; if (b.ice) later.push(() => shatter(b)); else hurt(b, 20, b.position, false); push(torsoOf(t), e.face * 5, -2); } else { t.hp -= 24; push(t.b[0], e.face * 3, -1); if (t.hp <= 0) later.push(() => smash(t)); }
-  }
+  if (bare && e.swing === 13 && lvl) punch(e, t);
 }
 const torsoOf = e => part(e, 'torso') || e.b[0];
 function vitals(e, live, w) {
@@ -361,8 +387,9 @@ function veg(e) {
   vitals(e, live, w);
   const sound2 = n => { const u = part(e, 'uleg' + n), l = part(e, 'lleg' + n); return u && l && w.has(l) && !u.broken && !l.broken; }, legs = sound2(1) + sound2(2), limp = legs < 2;
   const awake = live && e.ko <= 0, up = awake && legs > 0 && e.mode !== 'limp' && tick - e.touch < 6 && !e.fizz;
-  if (e.rage && awake) berserk(e, torso); else e.run = false;
-  e.up = clamp(e.up + (up ? e.rage ? .05 : .02 : awake && legs > 0 && tick - e.touch < 30 ? 0 : -.05), 0, 1);
+  if (e.rage && awake) berserk(e, torso); else if (ctl === e && awake) control(e, torso); else e.run = false;
+  const act = e.rage || ctl === e;
+  e.up = clamp(e.up + (up ? act ? .05 : .02 : awake && legs > 0 && tick - e.touch < 30 ? 0 : -.05), 0, 1);
   for (const l of e.limbs) {
     if (l.p.ice || l.k.ice) { relTurn(l, l.rel, .9); continue; }
     if (e.throes > 0 && !l.k.isStatic) Body.setAngularVelocity(l.k, l.k.angularVelocity + rnd(-.09, .09) * e.throes / 170);
@@ -370,21 +397,21 @@ function veg(e) {
     if (a < lo || a > hi) relTurn(l, a < lo ? lo : hi, .5); else if (awake && e.mode !== 'limp' && !l.k.broken) relTurn(l, 0, .05);
   }
   if (awake && e.mode !== 'limp' && torso) {
-    const k = e.up * .55, pace = e.rage ? .24 : .13, st = Math.sin(tick * pace), walk = e.rage ? e.run : e.mode === 'walk', sit = e.mode === 'sit', set = (n, a, kk = k, m = .2) => { const b = part(e, n); if (w.has(b) && !b.ice && !b.broken) turn(b, a, kk, m); };
+    const k = e.up * .55, pace = act ? .24 : .13, st = Math.sin(tick * pace), walk = act ? e.run : e.mode === 'walk', sit = e.mode === 'sit', set = (n, a, kk = k, m = .2) => { const b = part(e, n); if (w.has(b) && !b.ice && !b.broken) turn(b, a, kk, m); };
     if (e.up > .02) {
       // Legs carry the load: lift the body until they are straight.
       const feet = ['lleg1', 'lleg2'].map(n => part(e, n)).filter(b => w.has(b));
-      if (feet.length && !sit && !torso.isStatic && !torso.ice) { const low = torso.position.y - (Math.max(...feet.map(b => b.position.y)) - 67); if (low > 1) Body.setVelocity(torso, { x: torso.velocity.x, y: torso.velocity.y + (-Math.min(3.5, low * .14) - torso.velocity.y) * .7 * e.up }); }
+      if (feet.length && !sit && !torso.isStatic && !torso.ice && tick > (e.jumped || 0) - 15) { const low = torso.position.y - (Math.max(...feet.map(b => b.position.y)) - 67); if (low > 1) Body.setVelocity(torso, { x: torso.velocity.x, y: torso.velocity.y + (-Math.min(3.5, low * .14) - torso.velocity.y) * .7 * e.up }); }
       const sway = e.flinch > 0 ? Math.sin(tick * .09 + e.id) * .16 * Math.min(1, e.flinch / 60) : 0, lean = (walk ? .06 * f : 0) + (limp ? .14 * f : 0) + e.pain * .0022 * f + sway; set('torso', lean); set('head', Math.sin(tick * .03 + e.id) * .04);
       for (const [n, s] of [['1', 1], ['2', -1]]) { const u = walk ? st * s * .5 : sit ? -1.5 * f : s * .07; set('uleg' + n, u); set('lleg' + n, walk ? u + Math.max(0, Math.cos(tick * pace) * s) * .8 * f : sit ? 0 : u * -.6); }
-      if (walk && e.up > .6) { if (Math.abs(torso.velocity.x) < .35) e.stuck++; else e.stuck = 0; Body.setVelocity(torso, { x: torso.velocity.x + (f * (e.rage ? 4.6 : 2.3) * (limp ? .45 : 1) * (1 - e.pain * .004) - torso.velocity.x) * .22, y: torso.velocity.y }); if (e.stuck > 70) { e.stuck = 0; if (e.rage) { if (Math.abs(torso.position.x) > WORLD - 80) faceTo(e, -f); else push(torso, 0, -9); } else if (holds(e).length) { e.mode = 'stand'; refresh(); } else e.face = -f; } }
+      if (walk && e.up > .6) { if (Math.abs(torso.velocity.x) < .35) e.stuck++; else e.stuck = 0; Body.setVelocity(torso, { x: torso.velocity.x + (f * (e.rage ? 4.6 : act ? 3.8 : 2.3) * (limp ? .45 : 1) * (1 - e.pain * .004) - torso.velocity.x) * .22, y: torso.velocity.y }); if (e.stuck > 70) { e.stuck = 0; if (e.rage) { if (Math.abs(torso.position.x) > WORLD - 80) faceTo(e, -f); else push(torso, 0, -9); } else if (holds(e).length) { e.mode = 'stand'; refresh(); } else e.face = -f; } }
     }
-    if (!legs && (walk || e.rage && e.run) && tick - e.touch < 6 && !torso.isStatic) { Body.setVelocity(torso, { x: torso.velocity.x + (f * 1.3 - torso.velocity.x) * .25, y: torso.velocity.y }); turn(torso, 1.35 * f, .12, .05); }
+    if (!legs && (walk || act && e.run) && tick - e.touch < 6 && !torso.isStatic) { Body.setVelocity(torso, { x: torso.velocity.x + (f * 1.3 - torso.velocity.x) * .25, y: torso.velocity.y }); turn(torso, 1.35 * f, .12, .05); }
     for (const n of ['1', '2']) {
       const arm = part(e, 'larm' + n), h = arm && joints.find(j => j.kind === 'hold' && j.b === arm);
       if (h) { let a = -1.5; const s = e.swing; if (h.a.e.def.cat === 'melee') a = s > 15 ? -2.7 : s > 0 ? -.5 : -1.2; else if (e.rage && e.aim != null) a = e.aim - Math.PI / 2; a *= f; const kk = s ? .8 : .45, m = s ? .42 : .2; set('uarm' + n, a, kk, m); set('larm' + n, a, kk, m); turn(h.a, a + Math.PI / 2 * f, kk, m); }
-      else if (n === '2' && !e.rage && (e.flinch > 0 || e.pain > 45)) { set('uarm2', .35 * f, .4); set('larm2', -1.75 * f, .4); }
-      else if (e.rage && e.up > .02) { const a = (e.swing > 0 && (e.swing > 13) === (n === '1') ? -1.7 : -.7) * f; set('uarm' + n, a, .7, .4); set('larm' + n, a - .5 * f, .7, .4); }
+      else if (n === '2' && !e.rage && !e.swing && (e.flinch > 0 || e.pain > 45)) { set('uarm2', .35 * f, .4); set('larm2', -1.75 * f, .4); }
+      else if ((e.rage || ctl === e && e.swing > 0) && e.up > .02) { const a = (e.swing > 0 && (e.swing > 13) === (n === '1') ? -1.7 : -.7) * f; set('uarm' + n, a, .7, .4); set('larm' + n, a - .5 * f, .7, .4); }
       else if (e.up > .02) { const s = n === '1' ? -1 : 1, a = walk ? st * s * .5 : s * .1; set('uarm' + n, a, k * .5); set('larm' + n, a - .15 * f, k * .5); }
     }
   }
@@ -631,7 +658,7 @@ const buttons = l => l.map(([k, n]) => `<button data-a="${k}"${k === 'rage' ? ` 
 function actions(sel) {
   const e = sel.e, v = isVeg(e), h = holder(e);
   const usable = !v && (e.def.gun || e.def.launch || e.def.on || e.def.fuse || e.def.dose || h) || v && alive(e) && holds(e).length;
-  return [usable && ['use', e.def.on ? e.on ? 'Turn off' : 'Turn on' : e.def.fuse ? 'Light' : e.def.gun || e.def.launch ? 'Fire' : e.def.dose ? 'Inject' : 'Use item'], v && alive(e) && ['rage', e.rage ? 'Calm down' : 'Go berserk'], v && alive(e) && ['pose', 'Pose'], (h || v && holds(e).length) && ['drop', 'Drop'], !h && !(v && holds(e).length) && ['flip', 'Flip'], ['pin', sel.isStatic ? 'Unpin' : 'Pin'], !e.def.boom && !(e.def.m && !MAT[e.def.m].burn) && ['burn', sel.fire ? 'Put out' : 'Burn'], v && ['heal', e.hp > 0 ? 'Heal' : 'Revive'], v && ['rip', 'Break limb'], ['copy', 'Copy'], ['del', 'Delete']].filter(Boolean);
+  return [usable && ['use', e.def.on ? e.on ? 'Turn off' : 'Turn on' : e.def.fuse ? 'Light' : e.def.gun || e.def.launch ? 'Fire' : e.def.dose ? 'Inject' : 'Use item'], v && alive(e) && ['rage', e.rage ? 'Calm down' : 'Go berserk'], v && alive(e) && ['ctl', ctl === e ? 'Let go' : 'Control'], v && alive(e) && ['pose', 'Pose'], (h || v && holds(e).length) && ['drop', 'Drop'], !h && !(v && holds(e).length) && ['flip', 'Flip'], ['pin', sel.isStatic ? 'Unpin' : 'Pin'], !e.def.boom && !(e.def.m && !MAT[e.def.m].burn) && ['burn', sel.fire ? 'Put out' : 'Burn'], v && ['heal', e.hp > 0 ? 'Heal' : 'Revive'], v && ['rip', 'Break limb'], ['copy', 'Copy'], ['del', 'Delete']].filter(Boolean);
 }
 function meter() {
   const e = sel?.e; if (!isVeg(e)) return; const n = clamp(e.hp, 0, 100), row = (k, v, t, hot) => { $(k).textContent = t; $(k).className = hot ? 'bad' : ''; };
@@ -659,7 +686,7 @@ function openCtx(b, x, y) {
 const shutCtx = () => { $('ctx').hidden = true; };
 $('acts').onclick = $('ctx').onclick = ev => {
   const a = ev.target.dataset.a; if (a === 'more') { const q = ev.target.getBoundingClientRect(); return openCtx(sel, q.left, q.top); } if (a) shutCtx(); if (!a || !sel) return; const b = sel, e = b.e; wake();
-  if (a === 'use') use(e); if (a === 'pose') pose(e); if (a === 'rage') setRage(e, !e.rage); if (a === 'pin') pin(b); if (a === 'drop') joints.filter(j => j.kind === 'hold' && (j.a.e === e || j.b.e === e)).forEach(unjoin);
+  if (a === 'use') use(e); if (a === 'pose') pose(e); if (a === 'rage') setRage(e, !e.rage); if (a === 'ctl') return setCtl(e); if (a === 'pin') pin(b); if (a === 'drop') joints.filter(j => j.kind === 'hold' && (j.a.e === e || j.b.e === e)).forEach(unjoin);
   if (a === 'flip') isVeg(e) ? e.face *= -1 : e.flip *= -1; if (a === 'burn') { const f = b.fire; for (const o of e.b) f ? o.fire = 0 : ignite(o); }
   if (a === 'heal') { const lost = !whole(e).has(part(e, 'head')); if (lost) say('No head, no healing. Spawn a fresh one.'); else dose({ def: { dose: 'revive' }, b: [] }, e); }
   if (a === 'copy') { const n = spawn(e.type, b.position.x + 90, b.position.y - 20); if (n) { if (isVeg(e)) n.face = e.face; else { n.flip = e.flip; Body.setAngle(n.b[0], e.type === 'cart' ? 0 : e.b[0].angle); } } }
@@ -676,6 +703,8 @@ function slots() { $('slots').innerHTML = [1, 2, 3].map(n => { const s = store.g
 $('slots').onclick = e => { const { s, l } = e.target.dataset; if (s) { say(store.set(s, snap()) ? 'Saved to slot ' + s : 'This browser blocked saving'); slots(); } if (l) { const d = store.get(l); if (d) { pushUndo(); load(d); say('Loaded slot ' + l); } } };
 addEventListener('keydown', ev => {
   if (/INPUT|SELECT/.test(ev.target.tagName) || ev.metaKey) return; const k = ev.key.toLowerCase();
+  const game = ctl && { a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right', w: 'jump', arrowup: 'jump', f: 'use', e: 'grab' }[k];
+  if (game && !ev.ctrlKey) { ev.preventDefault(); if (!ev.repeat) keys[game] = 1; return; } if (ctl && k === 'escape') return setCtl(null);
   if (ev.ctrlKey) { if (k === 'z') { ev.preventDefault(); doUndo(); } return; }
   const over = () => pick(toWorld(mouse.x, mouse.y), 6) || sel;
   if (k === ' ' && ev.target.tagName !== 'BUTTON') { ev.preventDefault(); if (!ev.repeat) setPause(!paused); }
@@ -690,6 +719,12 @@ addEventListener('keydown', ev => {
   else { const t = Object.keys(HINT)[+k - 1]; if (t) setTool(t); }
 });
 
+addEventListener('keyup', ev => { const g = { a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right', w: 'jump', arrowup: 'jump', f: 'use', e: 'grab' }[ev.key.toLowerCase()]; if (g) keys[g] = 0; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = 0; });
+$('pad').addEventListener('pointerdown', ev => { const b = ev.target.closest('button'); if (!b) return; wake(); if (b.dataset.k === 'exit') return setCtl(null); b.setPointerCapture(ev.pointerId); keys[b.dataset.k] = 1; });
+for (const n of ['pointerup', 'pointercancel']) $('pad').addEventListener(n, ev => { const k = ev.target.closest('button')?.dataset.k; if (k in keys) keys[k] = 0; });
+$('pad').addEventListener('click', ev => { if (!ev.detail && ev.target.closest('button')?.dataset.k === 'exit') setCtl(null); });
+
 /* ---------- Start ---------- */
 function scene() {
   setMap('chamber'); make('crate', 175, -25); make('crate', 227, -25); make('crate', 201, -76); make('melon', 201, -130);
@@ -701,6 +736,7 @@ function loop(now) {
   const dt = Math.min(60, now - prev || 0); prev = now; if (!paused) acc += dt * (slow ? .22 : 1);
   let n = 0; while (acc >= STEP && n++ < 4) { step(); acc -= STEP; } if (acc > STEP) acc = 0;
   if (paused && drag?.b) { const b = drag.b, r = ends(drag.c)[0], dx = drag.c.pointB.x - r.x, dy = drag.c.pointB.y - r.y, group = b.e.b; for (const o of group) { Body.translate(o, { x: dx, y: dy }); o.px = o.position.x; o.py = o.position.y; } for (const j of joints) if (j.kind === 'hold' && j.b.e === b.e) { Body.translate(j.a, { x: dx, y: dy }); j.a.px = j.a.position.x; j.a.py = j.a.position.y; } }
+  if (ctl) { if (!ents.includes(ctl) || !alive(ctl)) { say('Your ' + ctl.def.name.toLowerCase() + ' is gone'); setCtl(null); } else { cam.x += (torsoOf(ctl).position.x - cam.x) * .09; limit(); } }
   draw(paused ? 1 : acc / STEP); monitor(); requestAnimationFrame(loop);
 }
 function start(d) {
@@ -708,7 +744,7 @@ function start(d) {
   if (d?.ents) try { load(d); } catch { clearAll(); scene(); } else { scene(); cam.y = 1e4; }
   limit(); requestAnimationFrame(loop);
 }
-window.VP = { get ents() { return ents; }, join, get joints() { return joints; }, get parts() { return parts; }, make, spawn, use, step, snap, load, clearAll, setMap, explode, grab, part, pose, cam, toScreen, select, setTool, setPause, hurt, aware, scene, DEF, tick: () => tick };
+window.VP = { get ents() { return ents; }, join, get joints() { return joints; }, get parts() { return parts; }, make, spawn, use, step, snap, load, clearAll, setMap, explode, grab, part, pose, cam, toScreen, select, setTool, setPause, hurt, aware, setCtl, setRage, keys, get ctl() { return ctl; }, scene, DEF, tick: () => tick };
 const hot = window.claude?.hot; hot?.snapshot?.(snap);
 hot?.ready ? hot.ready(start) : start(hot?.data);
 }
