@@ -5,9 +5,9 @@ import { duel, newPolicy } from './ppo.js';
 import { unpack } from './net.js';
 const { stages } = JSON.parse(fs.readFileSync(new URL('brains.json', import.meta.url)));
 const net = id => { if (id === 'scripted') return id; const n = newPolicy(null); n.p.set(unpack(stages.find(s => s.id === id).pi)); return n; };
-const N = +process.argv[2] || 120, PAIRS = [['pro', 'new'], ['pro', 'early'], ['pro', 'mid'], ['pro', 'scripted'], ['mid', 'scripted']];
+const N = isMainThread ? +process.argv[2] || 120 : workerData[2], PAIRS = [['pro', 'new'], ['pro', 'early'], ['pro', 'mid'], ['pro', 'scripted'], ['mid', 'scripted']];
 if (isMainThread) {
-  const rows = await Promise.all(PAIRS.map(p => new Promise((ok, no) => new Worker(new URL(import.meta.url), { workerData: p }).on('message', ok).on('error', no))));
+  const rows = await Promise.all(PAIRS.map(p => new Promise((ok, no) => new Worker(new URL(import.meta.url), { workerData: [...p, N] }).on('message', ok).on('error', no))));
   console.log('12 divers per match, six of each side. An even match-up would be 50%.\n' + rows.join('\n'));
 } else {
   const [A, B] = workerData, a = net(A), b = net(B); let win = 0; const s = [0, 0], d = [0, 0], q = [0, 0], h = [0, 0];

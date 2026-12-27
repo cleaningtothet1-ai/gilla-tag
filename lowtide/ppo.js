@@ -48,12 +48,14 @@ export class Learner {
     const ep = [], S = { reward: 0, len: 0, kills: 0, dealt: 0, crates: 0, built: 0, shots: 0, hits: 0, tide: 0, n: 0, time: 0, m: matches };
     for (let m = 0; m < matches; m++) {
       const w = new World({ seed: (this.r() * 4e9) >>> 0, players: 6 + ((this.r() * 7) | 0), pace: 0.8 + this.r() * 0.7 });
-      const useOld = pool.length && this.r() < 0.5; if (useOld) this.old.p.set(pool[(this.r() * pool.length) | 0]);
-      const tr = w.agents.map((a, i) => (useOld && i % 3 === 0 ? null : { o: [], a: [], lp: [], r: [], v: [] }));
+      // a third of matches include hand-written rivals, a third include older brains
+      const mix = this.r(), hard = pool.length > 1 && mix < 0.35, useOld = !hard && pool.length && mix < 0.7; if (useOld) this.old.p.set(pool[(this.r() * pool.length) | 0]);
+      const tr = w.agents.map((a, i) => (hard && i % 2 === 0 ? 'scripted' : useOld && i % 3 === 0 ? null : { o: [], a: [], lp: [], r: [], v: [] }));
       const obs = new Float32Array(OBS), buf = new Float32Array(ACT);
       while (!w.over) {
         for (const a of w.agents) if (a.alive && (w.tick + a.stagger) % HOLD === 0) {
-          observe(w, a, obs); const e = tr[a.id];
+          const e = tr[a.id]; if (e === 'scripted') { a.act = scripted(w, a, this.r); continue; }
+          observe(w, a, obs);
           if (!e) { choose(this.old, obs, a.act, this.r); continue; }
           if (e.o.length) e.r.push(a.rw); a.rw = 0;
           const lp = choose(this.pi, obs, a.act, this.r, 1, buf);
@@ -62,7 +64,7 @@ export class Learner {
         w.step();
       }
       S.time += w.t;
-      for (const a of w.agents) { const e = tr[a.id]; if (!e || !e.o.length) continue; e.r.push(a.rw); ep.push(e);
+      for (const a of w.agents) { const e = tr[a.id]; if (!e || e === 'scripted' || !e.o.length) continue; e.r.push(a.rw); ep.push(e);
         S.n++; S.len += e.o.length; for (const x of e.r) S.reward += x; S.kills += a.kills; S.dealt += a.dealt; S.crates += a.crates; S.built += a.built; S.shots += a.shots; S.hits += a.hits; S.tide += a.tideHurt; }
     }
     // advantages (GAE)
