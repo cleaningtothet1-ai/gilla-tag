@@ -155,10 +155,11 @@ function grab(e, b) {
 }
 
 /* ---------- Damage ---------- */
+const TOUGH = 3.6; // raise to make every vegetable harder to hurt
 function kill(e) { if (e.hp > -1 && !e.dead) { e.dead = true; e.throes = e.b.some(b => b.k === 'head') ? 170 : 60; e.hp = Math.min(e.hp, 0); e.rage = false; for (const j of holds(e)) unjoin(j); if (sel?.e === e) refresh(); } }
 function hurt(b, amt, p, bleed) {
   const e = b.e; if (!isVeg(e) || amt < 1 || !e.b.includes(b)) return;
-  amt /= e.def.veg.tough;
+  amt /= e.def.veg.tough * TOUGH;
   const was = e.hp > 0; b.hp -= amt; e.hp = Math.max(-1, e.hp - amt * (b.k === 'head' ? .9 : b.k === 'torso' ? .65 : .3));
   if (amt > 8) e.rage ? (amt > 30 && (e.ko = Math.max(e.ko, 25))) : reel(e, b, amt);
   e.pain = Math.min(100, e.pain + amt * .9);
@@ -168,7 +169,7 @@ function hurt(b, amt, p, bleed) {
   if (e.type === 'chili' && amt > 12) b.fire = 200;
   if (e.type === 'onion' && amt > 8) for (const o of ents) if (alive(o) && o !== e && Math.abs(o.b[0].position.x - b.position.x) < 380) o.tears = 420;
   if (b.hp < -70) later.push(() => burst(b));
-  else if (b.hp <= 0 && amt > 16) { const l = e.limbs.find(l => l.k === b); if (l && Math.random() < .55) later.push(() => cut(l)); }
+  else if (b.hp <= 0 && amt > 16) { const l = e.limbs.find(l => l.k === b); if (l && Math.random() < .25) later.push(() => cut(l)); }
   if (was && e.hp <= 0) later.push(() => kill(e));
 }
 // Light hits stagger, heavy ones drop. The free hand goes to the wound.
@@ -202,7 +203,7 @@ function explode(x, y, R, pow) {
     const dx = b.position.x - x, dy = b.position.y - y, d = Math.hypot(dx, dy) || 1; if (d > R) continue;
     const k = 1 - d / R, s = pow * .24 * k / Math.sqrt(Math.max(.6, b.mass));
     if (!b.isStatic) { Body.setVelocity(b, { x: b.velocity.x + dx / d * s, y: b.velocity.y + dy / d * s - s * .25 }); Body.setAngularVelocity(b, b.angularVelocity + rnd(-.2, .2) * k); }
-    if (isVeg(b.e)) { hurt(b, pow * k * 1.1, b.position, true); if (k > .6) b.char = Math.min(.7, b.char + .3); if (k > .5 && Math.random() < .3) ignite(b); const l = b.e.limbs.find(l => l.k === b); if (l && k > .55 && Math.random() < k * pow / 260) cut(l); }
+    if (isVeg(b.e)) { hurt(b, pow * k * 1.1, b.position, true); if (k > .6) b.char = Math.min(.7, b.char + .3); if (k > .5 && Math.random() < .3) ignite(b); const l = b.e.limbs.find(l => l.k === b); if (l && k > .55 && Math.random() < k * pow / 480) cut(l); }
     else { if (b.e.def.boom && b.e.id && !b.e.done) b.e.fuse = b.e.fuse ? Math.min(b.e.fuse, 8) : Math.round(rnd(4, 14)); if (b.e.def.hp && !b.e.def.boom) { b.e.hp -= pow * k * 1.3; if (b.e.hp <= 0) { const e = b.e; later.push(() => smash(e)); } } }
   }
 }
@@ -257,7 +258,7 @@ function shoot(e, v) {
       if (!h.b.e) { end = h; spark(h.x, h.y, 4); left = 0; }
       else {
         push(h.b, dx * 3.2 * left / Math.max(.8, h.b.mass), dy * 3.2 * left / Math.max(.8, h.b.mass));
-        if (isVeg(h.b.e)) { if (h.b.ice) { const b = h.b; later.push(() => shatter(b)); } hurt(h.b, g.dmg * left * (h.b.k === 'head' ? 1.8 : 1), h, true); splat(h.x + dx * 12, h.y, h.b.e.def.veg.juice, 9, 1.2, dx * 11, dy * 11 - 1); if (h.b.spots.length) h.b.spots[h.b.spots.length - 1].hole = 1; left -= .4; }
+        if (isVeg(h.b.e)) { if (h.b.ice) { const b = h.b; later.push(() => shatter(b)); } hurt(h.b, g.dmg * left * (h.b.k === 'head' ? 5 : 1), h, true); splat(h.x + dx * 12, h.y, h.b.e.def.veg.juice, 9, 1.2, dx * 11, dy * 11 - 1); if (h.b.spots.length) h.b.spots[h.b.spots.length - 1].hole = 1; left -= .4; }
         else if (h.b.e.def.hp || h.b.e.def.boom) { const o = h.b.e; o.hp -= g.dmg; if (o.hp <= 0) later.push(() => o.def.boom ? detonate(o) : smash(o)); left -= o.def.m === 'glass' ? .1 : .6; spark(h.x, h.y, 3); }
         else { spark(h.x, h.y, 5); left -= h.b.e.def.m === 'rubber' ? .3 : 1; }
       }
@@ -295,12 +296,12 @@ function hit(b, o, v, full, q) {
   if (d.boom) { if (e.type === 'rocket' && (e.age > 2 || !o.e)) return void later.push(() => detonate(e)); if (d.mine && e.on && o.e) return void later.push(() => detonate(e)); }
   if (b.ice && v * Math.min(1, w) > 7.5) return void later.push(() => shatter(b));
   if (isVeg(e)) {
-    const gz = isVeg(o.e) ? .4 : 1; let amt = Math.max(0, v - 9) * 3.2 * w * gz * (od?.blunt || 1);
+    const gz = isVeg(o.e) ? .4 : 1; let amt = Math.max(0, v - 12) * 3.2 * w * gz * (od?.blunt || 1);
     if (od?.blunt && full > 5) amt = Math.max(amt, (full - 3) * 3 * od.blunt);
     if (od?.sharp && full > 4) {
       amt += full * 2.1 * od.sharp;
       const l = e.limbs.find(l => (l.k === b || l.p === b) && Math.hypot(ends(l.c)[0].x - q.x, ends(l.c)[0].y - q.y) < 15);
-      if (l && full * od.sharp > 17 && !od.stab || l && full * od.sharp > 30) later.push(() => cut(l));
+      if (l && full * od.sharp > 30 && !od.stab || l && full * od.sharp > 45) later.push(() => cut(l));
       else if (od.stab && full > 7 && !joints.some(j => j.a === o)) { const ax = rot(o.e.flip, 0, o.angle), rx = o.velocity.x - b.velocity.x, ry = o.velocity.y - b.velocity.y; if (rx * ax.x + ry * ax.y > 5) later.push(() => { if (ents.includes(o.e) && e.b.includes(b)) { Body.setPosition(o, { x: o.position.x + ax.x * 9, y: o.position.y + ax.y * 9 }); if (!holder(o.e)) join('stick', o, b, q); } }); }
     }
     hurt(b, Math.min(amt, 160), q, od?.sharp || amt > 30);
