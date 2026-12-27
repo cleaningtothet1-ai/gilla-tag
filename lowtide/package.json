@@ -1,0 +1,1 @@
+{ "type": "module", "private": true, "scripts": { "train": "node train.mjs", "eval": "node eval.mjs", "test": "node test.mjs" } }

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Lowtide</title>
+<meta name="claude:search" content="Lowtide is a 3D last-diver-standing battle royale played in the browser. You drop onto a drained seabed, loot giant clams, harvest coral, build walls and ramps, and outlast eleven AI rivals while the sea closes in. The bots learned by playing themselves, and a training screen lets you teach a new brain live and watch it improve. Sunny peach sand, coral reds and teal water.">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bowlby+One&family=Rubik:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light;--ink:#34152f;--foam:#fff3e2;--coral:#ff5a4e;--teal:#087f86;--sun:#ffd23f}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;overflow:hidden;background:#6cc9d3;color:var(--ink);font:500 16px/1.45 Rubik,system-ui,sans-serif;-webkit-user-select:none;user-select:none;overscroll-behavior:none}
+canvas#view{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
+[hidden]{display:none!important}
+button,select{font:700 16px Rubik,system-ui,sans-serif;min-height:46px;border:0;border-radius:12px;padding:8px 18px;color:var(--ink);background:#fff;cursor:pointer}
+button:focus-visible,select:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+button.go{background:var(--coral);color:#2a0d1f;font-size:20px;min-height:58px}
+.sheet{position:fixed;left:max(20px,4vw);top:50%;translate:0 -50%;width:min(390px,calc(100vw - 40px));max-height:calc(100% - 24px);overflow:auto;background:var(--foam);border-radius:26px;padding:24px}
+h1{font:400 clamp(40px,8vw,52px)/1 "Bowlby One",Impact,sans-serif;margin:0 0 8px;color:var(--ink)}
+h2{font:400 28px/1.05 "Bowlby One",Impact,sans-serif;margin:0 0 8px}
+.sheet p{margin:0 0 14px;font-weight:400}.sheet label{display:block;font-weight:700;margin:4px 0 5px}
+.sheet select{width:100%;margin-bottom:6px;background:#fff}.row{display:flex;gap:10px;margin-top:10px}.row>*{flex:1}
+#note{font-size:14px;min-height:42px}
+details{margin-top:14px}summary{cursor:pointer;font-weight:700;min-height:30px}dl{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:6px 0 0;font-size:15px}dt{font-weight:700}dd{margin:0;font-weight:400}
+#hud{position:fixed;inset:0;pointer-events:none;color:#fff;text-shadow:0 1px 3px #34152fcc}
+#cross{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #34152f88,inset 0 0 0 1px #34152f88}
+#cross::after{content:"";position:absolute;left:8px;top:8px;width:4px;height:4px;background:#fff;border-radius:50%}#cross.hit{border-color:var(--sun);scale:1.25}
+#vit{position:absolute;left:18px;bottom:18px;width:min(270px,44vw)}
+.bar{height:22px;border-radius:8px;background:#34152f99;overflow:hidden;margin-top:6px;position:relative}.bar i{position:absolute;inset:0;transform-origin:0 0;background:#58c45c}.bar b{position:absolute;left:9px;font-size:14px;line-height:22px}
+#pl{height:9px}#pl i{background:#5ad1f0}
+#kit{position:absolute;right:18px;bottom:18px;display:flex;gap:7px}
+#kit div{width:76px;padding:7px 6px;border-radius:12px;background:#34152f99;text-align:center;font-size:13px;line-height:1.25}#kit div.on{background:var(--sun);color:var(--ink);text-shadow:none}#kit div.no{opacity:.4}#kit b{display:block;font-size:17px}
+#top{position:absolute;top:14px;left:18px;font-size:17px;font-weight:700}#top span{display:block;font-size:15px;font-weight:500}
+#map{position:absolute;right:16px;top:16px;width:140px;height:140px;border-radius:50%;border:4px solid var(--foam);background:#0b8c93}
+#feed{position:absolute;right:16px;top:168px;text-align:right;font-size:14px;line-height:1.5}
+#say{position:absolute;left:0;right:0;top:20%;text-align:center;font:400 26px/1.2 "Bowlby One",Impact,sans-serif;padding:0 16px}
+#hurt{position:absolute;inset:0;box-shadow:inset 0 0 120px 20px #ff3b30;opacity:0}#wet{position:absolute;inset:0;background:#057a8a88;opacity:0}
+#watch{position:fixed;left:50%;bottom:18px;translate:-50%;display:flex;gap:8px}
+#leave{position:fixed;left:18px;top:98px;min-height:44px;background:var(--foam);font-size:14px;padding:6px 14px}
+#touch button{position:fixed;width:62px;height:62px;border-radius:50%;padding:0;font-size:13px;background:#fff3e2cc;touch-action:none}
+#stick{position:fixed;left:26px;bottom:104px;width:124px;height:124px;border-radius:50%;background:#34152f44;border:3px solid #fff8;touch-action:none}#stick i{position:absolute;left:36px;top:36px;width:46px;height:46px;border-radius:50%;background:#fff3e2}
+body.touch #vit{left:14px;bottom:10px;width:40vw}body.touch #kit{right:auto;left:50%;translate:-50%;bottom:auto;top:10px;gap:4px;pointer-events:auto}body.touch #kit div{width:72px;font-size:13px;padding:7px 2px}body.touch #map{width:96px;height:96px;top:78px;right:10px}body.touch #feed{top:182px;right:10px}body.touch #top{top:78px;left:14px}body.touch #say{top:29%;font-size:21px}body.touch #leave{top:162px;left:14px}
+#lab{width:min(430px,calc(100vw - 40px))}.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}.stats div{font-size:13px;line-height:1.3;font-weight:400}.stats b{display:block;font-size:23px;font-weight:700}
+#plot{width:100%;height:170px;display:block;touch-action:pan-y}#tip{font-size:14px;min-height:21px}
+@media(max-width:640px){.sheet{top:auto;bottom:12px;translate:0 0;left:12px;width:calc(100vw - 24px);max-height:74%;padding:18px;border-radius:22px}#lab{width:calc(100vw - 24px)}#plot{height:120px}body:not(.touch) #kit div{width:54px}#map{width:100px;height:100px}#feed{top:126px}}
+</style>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js"}}</script>
+</head><body>
+<canvas id="view" aria-label="Game view"></canvas>
+<div id="hud" hidden>
+  <div id="wet"></div><div id="hurt"></div><div id="top"></div><canvas id="map" width="280" height="280"></canvas><div id="feed"></div><div id="say" role="status"></div>
+  <div id="cross"></div><div id="vit"><div id="res"></div><div class="bar" id="pl"><i></i></div><div class="bar" id="hp"><i></i><b></b></div></div><div id="kit"></div>
+</div>
+<div id="touch" hidden><div id="stick"><i></i></div></div>
+<button id="leave" hidden>Leave match</button>
+<div id="watch" hidden><button id="prev">Previous diver</button><button id="next">Next diver</button></div>
+
+<section class="sheet" id="menu">
+  <h1>Lowtide</h1>
+  <p>The sea is gone for two minutes. Loot the clams, build cover and be the last diver standing when it comes back.</p>
+  <label for="skill">Rivals</label><select id="skill"></select>
+  <p id="note">Loading the bots…</p>
+  <button class="go" id="play" style="width:100%" disabled>Play</button>
+  <div class="row"><button id="spec" disabled>Watch bots</button><button id="train" disabled>Train a brain</button></div>
+  <details><summary>Controls</summary><dl><dt>W A S D</dt><dd>Move, Space to jump</dd><dt>Mouse</dt><dd>Aim and attack</dd><dt>1 to 4</dt><dd>Pick a weapon, R to reload</dd><dt>Q</dt><dd>Wall (10 scrap)</dd><dt>E</dt><dd>Ramp (10 scrap)</dd><dt>F</dt><dd>Patch up</dd><dt>Scrap</dt><dd>Hit coral with the pry bar</dd></dl></details>
+</section>
+
+<section class="sheet" id="end" hidden><h2 id="endT"></h2><p id="endP"></p><button class="go" id="again" style="width:100%">Play again</button><div class="row"><button id="menuB">Menu</button></div></section>
+
+<section class="sheet" id="lab" hidden>
+  <h2>Train a brain</h2>
+  <p id="labP">This brain starts out knowing nothing. It plays whole matches against itself in the background, and the divers behind this panel use its latest version.</p>
+  <div class="stats"><div><b id="sM">0</b>matches played</div><div><b id="sD">–</b>damage per diver</div><div><b id="sA">–</b>shots that hit</div></div>
+  <div style="font-weight:700">Damage per diver, by matches played</div>
+  <svg id="plot" role="img" aria-label="Damage dealt per diver as training goes on"></svg><div id="tip"></div>
+  <div class="row"><button id="tGo" style="background:var(--sun)">Start training</button><button id="tNew">Start over</button></div>
+  <div class="row"><button id="tFight">Fight this brain</button><button id="tBack">Menu</button></div>
+</section>
+<script type="module" src="./game.js"></script>
+</body></html>
