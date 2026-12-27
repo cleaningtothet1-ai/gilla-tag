@@ -66,8 +66,8 @@ const PROP = { garden: { x: -620, w: 200, h: 34 }, kitchen: { x: 620, w: 220, h:
 let prop = null;
 const pairKey = (a, b) => a < b ? a * 1e6 + b : b * 1e6 + a;
 // `gentle` is an item being carried slowly to a hand: it should not shove its new owner.
-let gentle = 0, pull = null;
-Detector.canCollide = (a, b) => !(gentle && (a.eid === gentle && b.veg || b.eid === gentle && a.veg)) && !(a.eid && b.eid && (a.eid === b.eid || noHit.has(pairKey(a.eid, b.eid)))) && (a.category & b.mask) !== 0 && (b.category & a.mask) !== 0;
+let gentle = 0, pull = null; // `ghost` marks a berserker's blade, which slides in and out of bodies instead of pushing them
+Detector.canCollide = (a, b) => !(a.ghost && b.veg || b.ghost && a.veg) && !(gentle && (a.eid === gentle && b.veg || b.eid === gentle && a.veg)) && !(a.eid && b.eid && (a.eid === b.eid || noHit.has(pairKey(a.eid, b.eid)))) && (a.category & b.mask) !== 0 && (b.category & a.mask) !== 0;
 const reindex = () => { noHit = new Set(joints.filter(j => j.b && (j.kind === 'weld' || j.kind === 'hold' || j.kind === 'stick')).map(j => pairKey(j.a.e.id, j.b.e.id))); };
 const bodiesOf = () => ents.flatMap(e => e.b);
 const isVeg = e => !!(e && e.def.veg), alive = e => isVeg(e) && e.hp > 0;
@@ -310,9 +310,16 @@ function hit(b, o, v, full, q) {
 /* ---------- One tick ---------- */
 function turn(b, target, k, max) { if (!b || b.isStatic) return; const w = clamp(-wrap(b.angle - target) * .24, -max, max); Body.setAngularVelocity(b, b.angularVelocity + (w - b.angularVelocity) * k); }
 // Flailing: each arm windmills from overhead (-2.8) to below the waist (+.2), the two arms half a turn apart.
-const BEAT = 26, WINDUP = 36, arc = ph => -1.3 - 1.5 * Math.cos(ph), flail = (e, n) => (e.rage ? tick + e.id * 7 : Math.max(0, BEAT - e.swing)) * TAU / BEAT + (n === '1' ? Math.PI : 0);
-const slams = (e, n) => { const p = (flail(e, n) - Math.PI / 2) % TAU; return p >= 0 && p < TAU / BEAT; };
+// Berserk arms have no rhythm: each shoulder jerks to a random high or low angle at random times and the elbow just whips along.
+function jerk(e, n) {
+  const s = e['arm' + n] || (e['arm' + n] = { t: 0, up: false, a: -1, hit: 0 });
+  if (tick >= s.t) { s.up = !s.up; s.a = s.up ? rnd(-2.6, -1.7) : rnd(-1.4, .4); s.t = tick + (rnd(5, 12) | 0); if (!s.up) s.hit = tick + 3; }
+  return s;
+}
+const BEAT = 26, WINDUP = 36, arc = ph => -1.3 - 1.5 * Math.cos(ph), flail = (e, n) => Math.max(0, BEAT - e.swing) * TAU / BEAT + (n === '1' ? Math.PI : 0);
+const slams = (e, n) => e['arm' + n]?.hit === tick;
 function drive(b, now, next) { if (!b || b.isStatic || b.ice || b.broken) return; const w = clamp(next - now - wrap(b.angle - now) * .35, -.6, .6); Body.setAngularVelocity(b, b.angularVelocity + (w - b.angularVelocity) * .9); }
+const wobble = e => { if (tick >= (e.wobT || 0)) { e.wobT = tick + (rnd(6, 16) | 0); e.wobA = rnd(-.16, .42); } return e.wob = (e.wob || 0) + ((e.wobA - (e.wob || 0)) * .25); };
 function relTurn(l, want, k) { const { p, k: c } = l; if (p.isStatic && c.isStatic) return; const err = wrap(c.angle - p.angle - want), dv = (clamp(-err * .25, -.3, .3) - (c.angularVelocity - p.angularVelocity)) * k, ip = p.isStatic ? 1e9 : p.inertia, ic = c.isStatic ? 1e9 : c.inertia; if (!c.isStatic) Body.setAngularVelocity(c, c.angularVelocity + dv * ip / (ip + ic)); if (!p.isStatic) Body.setAngularVelocity(p, p.angularVelocity - dv * ic / (ip + ic)); }
 const RANGE = { head: [-.6, .6], uarm: [-3, 1.4], larm: [-2.4, .1], uleg: [-2.1, 1], lleg: [-.05, 2.3] };
 // Weapons within reach on the floor (or stuck in somebody) can be picked up.
@@ -337,7 +344,7 @@ function control(e, torso) {
 }
 function punch(e, t, dmg = 20) {
   noise(.08, 420, .3);
-  if (isVeg(t)) { const b = t.b[Math.random() * t.b.length | 0]; if (b.ice) later.push(() => shatter(b)); else hurt(b, dmg, b.position, false); push(torsoOf(t), e.face * 5, -2); } else { t.hp -= 24; push(t.b[0], e.face * 3, -1); if (t.hp <= 0) later.push(() => smash(t)); }
+  if (isVeg(t)) { const b = e.rage && Math.random() < .45 && part(t, 'head') || t.b[Math.random() * t.b.length | 0]; if (b.ice) later.push(() => shatter(b)); else hurt(b, dmg, b.position, false); push(torsoOf(t), e.face * 5, -2); } else { t.hp -= 24; push(t.b[0], e.face * 3, -1); if (t.hp <= 0) later.push(() => smash(t)); }
 }
 // Berserk: hunt the nearest living vegetable, or failing that something breakable.
 function setRage(e, on) {
@@ -369,7 +376,12 @@ function berserk(e, torso) {
   if (k?.fuse) { w.fuse = 60; e.wait = tick + 80; const f = e.face; hs.forEach(j => j.a.e === w && unjoin(j)); Body.setPosition(w.b[0], { x: p.x + f * 34, y: p.y - 40 }); Body.setVelocity(w.b[0], { x: f * clamp(d / 28, 3, 13), y: -7 }); return; }
   if (k?.gun || k?.launch) { if (lvl && Math.abs(wrap(w.b[0].angle - e.aim * e.face)) < .3) use(e); return; } // wait until the gun is level
   if (k?.dose) { use(w); return; }
-  if (bare && lvl) for (const n of ['1', '2']) if (slams(e, n) && part(e, 'larm' + n) && !part(e, 'larm' + n).broken) punch(e, t, 14);
+  if (k?.stab && lvl) for (const j of hs) if (slams(e, j.b.k.slice(-1))) {
+    const c = part(t, Math.random() < .4 ? 'head' : 'torso') || t.b[0], q = { x: c.position.x + rnd(-6, 6), y: c.position.y + rnd(-10, 10) };
+    if (isVeg(t)) { if (c.ice) later.push(() => shatter(c)); else { hurt(c, 13 * k.sharp, q, true); splat(q.x, q.y, t.def.veg.juice, 8, 2, -e.face * 6, -2); } } else { t.hp -= 24; if (t.hp <= 0) later.push(() => smash(t)); }
+    noise(.09, 2600, .18);
+  }
+  if (bare && lvl) for (const n of ['1', '2']) if (slams(e, n) && part(e, 'larm' + n) && !part(e, 'larm' + n).broken) punch(e, t, 10);
 }
 const torsoOf = e => part(e, 'torso') || e.b[0];
 function vitals(e, live, w) {
@@ -396,8 +408,8 @@ function veg(e) {
   for (const l of e.limbs) {
     if (l.p.ice || l.k.ice) { relTurn(l, l.rel, .9); continue; }
     if (e.throes > 0 && !l.k.isStatic) Body.setAngularVelocity(l.k, l.k.angularVelocity + rnd(-.09, .09) * e.throes / 170);
-    const r = RANGE[l.k.k.replace(/\d/, '')], lo = f > 0 ? r[0] : -r[1], hi = f > 0 ? r[1] : -r[0], a = wrap(l.k.angle - l.p.angle);
-    if (a < lo || a > hi) relTurn(l, a < lo ? lo : hi, .5); else if (awake && e.mode !== 'limp' && !l.k.broken) relTurn(l, 0, .05);
+    const r = RANGE[l.k.k.replace(/\d/, '')], lo = f > 0 ? r[0] : -r[1], hi0 = f > 0 ? r[1] : -r[0], loose = e.rage && l.k.k[1] === 'a' && l.k.k[0] === 'l', hi = loose && f > 0 ? 1 : hi0, a = wrap(l.k.angle - l.p.angle);
+    if (a < (loose && f < 0 ? -1 : lo) || a > hi) relTurn(l, a > hi ? hi : loose && f < 0 ? -1 : lo, .5); else if (!loose && awake && e.mode !== 'limp' && !l.k.broken) relTurn(l, 0, .05);
   }
   if (awake && e.mode !== 'limp' && torso) {
     const k = e.up * .55, pace = act ? .24 : .13, st = Math.sin(tick * pace), walk = act ? e.run : e.mode === 'walk', sit = e.mode === 'sit', set = (n, a, kk = k, m = .2) => { const b = part(e, n); if (w.has(b) && !b.ice && !b.broken) turn(b, a, kk, m); };
@@ -405,7 +417,7 @@ function veg(e) {
       // Legs carry the load: lift the body until they are straight.
       const feet = ['lleg1', 'lleg2'].map(n => part(e, n)).filter(b => w.has(b));
       if (feet.length && !sit && !torso.isStatic && !torso.ice && tick > (e.jumped || 0) - 15) { const low = torso.position.y - (Math.max(...feet.map(b => b.position.y)) - 67); if (low > 1) Body.setVelocity(torso, { x: torso.velocity.x, y: torso.velocity.y + (-Math.min(3.5, low * .14) - torso.velocity.y) * .7 * e.up }); }
-      const sway = e.flinch > 0 ? Math.sin(tick * .09 + e.id) * .16 * Math.min(1, e.flinch / 60) : 0, lean = (walk ? .06 * f : 0) + (limp ? .14 * f : 0) + e.pain * .0022 * f + sway + (e.rage ? (.12 + .14 * Math.sin(flail(e, '2'))) * f : 0); set('torso', lean); set('head', e.rage ? lean + .28 * Math.sin(flail(e, '2') * 2) : Math.sin(tick * .03 + e.id) * .04);
+      const sway = e.flinch > 0 ? Math.sin(tick * .09 + e.id) * .16 * Math.min(1, e.flinch / 60) : 0, lean = (walk ? .06 * f : 0) + (limp ? .14 * f : 0) + e.pain * .0022 * f + sway + (e.rage ? wobble(e) * f : 0); set('torso', lean); set('head', e.rage ? lean + (e.wob - .1) * 1.6 : Math.sin(tick * .03 + e.id) * .04);
       for (const [n, s] of [['1', 1], ['2', -1]]) { const u = walk ? st * s * .5 : sit ? -1.5 * f : s * .07; set('uleg' + n, u); set('lleg' + n, walk ? u + Math.max(0, Math.cos(tick * pace) * s) * .8 * f : sit ? 0 : u * -.6); }
       if (walk && e.up > .6) { if (Math.abs(torso.velocity.x) < .35) e.stuck++; else e.stuck = 0; Body.setVelocity(torso, { x: torso.velocity.x + (f * (e.rage ? 4.6 : act ? 3.8 : 2.3) * (limp ? .45 : 1) * (1 - e.pain * .004) - torso.velocity.x) * .22, y: torso.velocity.y }); if (e.stuck > 70) { e.stuck = 0; if (e.rage) { if (Math.abs(torso.position.x) > WORLD - 80) faceTo(e, -f); else push(torso, 0, -9); } else if (holds(e).length) { e.mode = 'stand'; refresh(); } else e.face = -f; } }
     }
@@ -414,9 +426,16 @@ function veg(e) {
       const arm = part(e, 'larm' + n), h = arm && joints.find(j => j.kind === 'hold' && j.b === arm);
       const melee = h?.a.e.def.cat === 'melee', gun = h && /gun|launch/.test(Object.keys(h.a.e.def).join());
       if (awake && (e.rage ? e.up > .02 && (!h || melee || gun && e.run) : e.swing > 0 && (melee || !h && ctl === e))) {
+        if (e.rage) {
+          const s = jerk(e, n), up = part(e, 'uarm' + n), ok = b => b && w.has(b) && !b.ice && !b.broken;
+          if (h?.a.e.def.stab) { // blades stab: elbow back, then thrust
+            if (ok(up)) turn(up, (s.up ? .5 : -1.45) * f, .8, .5); if (ok(arm)) { const a = (s.up ? -1.7 : -1.5 + s.a * .15) * f; turn(arm, a, .8, .5); turn(h.a, a + Math.PI / 2 * f, .8, .5); }
+          } else { if (ok(up)) turn(up, s.a * f, .85, .6); if (h && ok(arm)) { turn(arm, s.a * f, .4, .55); turn(h.a, s.a * f + Math.PI / 2 * f, .3, .55); } }
+          if (slams(e, n)) noise(.07, 1500, .05);
+        } else {
         const ph = flail(e, n), now = arc(ph) * f, next = arc(ph + TAU / BEAT) * f, el = p => (arc(p) - .45 - .45 * Math.sin(p)) * f;
         if (w.has(arm)) { drive(part(e, 'uarm' + n), now, next); drive(arm, h ? now : el(ph), h ? next : el(ph + TAU / BEAT)); if (h) drive(h.a, now + Math.PI / 2 * f, next + Math.PI / 2 * f); }
-        if (e.rage && slams(e, n)) noise(.1, 1500, .06);
+        }
       }
       else if (h) { let a = -1.5; const s = e.swing; if (h.a.e.def.cat === 'melee') a = s > 15 ? -2.7 : s > 0 ? -.5 : -1.2; else if (e.rage && e.aim != null) a = e.aim - Math.PI / 2; a *= f; const kk = s ? .8 : .45, m = s ? .42 : .2; set('uarm' + n, a, kk, m); set('larm' + n, a, kk, m); turn(h.a, a + Math.PI / 2 * f, kk, m); }
       else if (n === '2' && !e.rage && !e.swing && (e.flinch > 0 || e.pain > 45)) { set('uarm2', .35 * f, .4); set('larm2', -1.75 * f, .4); }
@@ -426,7 +445,7 @@ function veg(e) {
   for (const b of [...e.b]) if (b.bleed > 0) { b.bleed--; if (live && w.has(b)) e.blood -= .035; if (juice && Math.random() < .16) parts.push({ x: b.position.x + rnd(-3, 3), y: b.position.y + rnd(-6, 6), vx: b.velocity.x * .4 + rnd(-.6, .6), vy: rnd(-1, .5), r: rnd(1.4, 2.8), c: e.def.veg.juice, life: 90, max: 90, g: .3, t: 'juice' }); }
 }
 function item(e) {
-  const b = e.b[0], p = b.position, d = e.def; if (e.cd > 0) e.cd--;
+  const b = e.b[0], p = b.position, d = e.def; if (e.cd > 0) e.cd--; if (d.stab) b.collisionFilter.ghost = !!holder(e)?.rage;
   if (e.fuse > 0) { e.fuse--; const q = rot(d.h > d.w ? 0 : 16 * e.flip, -14, b.angle); if (tick % 2) puff(p.x + q.x, p.y + q.y, rnd(-1, 1), rnd(-2, 0), rnd(1, 3), '#ffd86b', 12, 'fire'); if (e.fuse % (e.fuse < 60 ? 8 : 30) === 0) tone(1200, 1200, .03, 'square', .05); if (!e.fuse) return detonate(e); }
   if (e.type === 'rocket') { e.age++; const t = tipOf(e); puff(p.x - t.dx * 18, p.y - t.dy * 18, -t.dx, -t.dy, 6, tick % 2 ? '#ffb52e' : '#6b6470', 22); if (b.speed > 1) Body.setVelocity(b, { x: t.dx * 17, y: t.dy * 17 }); if (e.age > 260) return detonate(e); }
   if (!e.on) return;
